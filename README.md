@@ -9,3 +9,11 @@ Smart scheduling and management platform for a driving school (Pune).
 - `client/src/pages/AutoSchedule.tsx`: Smart planner screen.
 
 Stack: React + Vite + Tailwind, Node + Express + TypeScript, PostgreSQL.
+
+## Part 2: API server and WhatsApp slot recovery
+- `server/src/index.ts`: Express API (auth, learners, lessons, billing, licences, fleet) and module loader.
+- `server/src/seed.ts`: demo data (120 learners, 12 cars, 6 scooters, 10 instructors).
+- `server/src/modules/comms/`: simulated WhatsApp confirmations, vacant-slot recovery, waitlist.
+- `client/src/pages/Whatsapp.tsx`: WhatsApp and slot recovery screen.
+- `server/src/progress.ts`: 1-5 progress rating used by the API.
+
