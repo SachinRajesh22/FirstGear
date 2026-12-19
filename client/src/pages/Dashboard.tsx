@@ -1,3 +1,4 @@
+import OwnerOverview from './OwnerOverview';
 import { useState } from 'react'; import { Link } from 'react-router-dom'; import { AlertOctagon, AlertTriangle, CalendarPlus, CheckCircle2, Copy, IndianRupee, Printer, Receipt, Trophy, UserPlus, Users, Wallet, Sparkles, TrendingUp, Clock } from 'lucide-react';
 import { api, fmtINR, dIST } from '../api'; import { useLoad, useLive, useAuth } from '../auth'; import { Btn, Card, Stat, Table, Badge, Progress, Spinner, ErrorMsg, Segmented, cx } from '../ui'; import { AreaChart } from '../charts'; import { greeting, firstName, ProgressRing } from '../fx'; import { useToast } from '../toast';
 const quick = [['/app/schedule', 'New booking', CalendarPlus, 'from-indigo-500 to-violet-500'], ['/app/enquiries', 'Log enquiry', UserPlus, 'from-teal-500 to-emerald-500'], ['/app/billing', 'Record payment', IndianRupee, 'from-amber-500 to-orange-500'], ['/app/planner', 'Smart planner', Sparkles, 'from-fuchsia-500 to-pink-500'], ['/app/learners', 'Learners', Users, 'from-sky-500 to-indigo-500']] as const;
@@ -31,6 +32,7 @@ export default function Dashboard() {
       <Stat accent="indigo" icon={<Wallet size={15} />} label="Collected" value={fmtINR(d.income.total)} sub={`${d.income.n} payments`} /><Stat accent="rose" icon={<Receipt size={15} />} label="Still owed" value={fmtINR(d.owed.owed)} sub={`${d.owed.n} open invoices`} />
       <Stat accent="teal" icon={<Clock size={15} />} label="Lessons taught" value={d.lessons.n} sub={`${d.lessons.hours.toFixed(0)} hours`} /><Stat accent="amber" icon={<TrendingUp size={15} />} label="Enquiry to learner" value={conv + '%'} sub={`${d.funnel.converted} of ${d.funnel.enquiries}`} />
       <Stat accent="violet" icon={<Trophy size={15} />} label="First-try pass" value={ft + '%'} sub={`${d.firstTry.first_try} of ${d.firstTry.tested} tested`} /></div>
+    <OwnerOverview />
     <div className="grid gap-4 lg:grid-cols-3">
       <Card title="Collections per day" icon={<TrendingUp size={14} />} className="lg:col-span-2" action={<span className="text-xs text-zinc-500">Hover the chart for daily totals</span>}>
         <AreaChart data={d.trend.map((t: any) => ({ label: dIST(t.day), value: t.income }))} format={fmtINR} height={210} />

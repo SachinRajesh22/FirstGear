@@ -1,6 +1,15 @@
-import jwt from 'jsonwebtoken'; import type express from 'express';
+import fs from 'node:fs'; import crypto from 'node:crypto'; import jwt from 'jsonwebtoken'; import type express from 'express';
 import { HttpError } from './scheduler.js';
-export const SECRET = process.env.JWT_SECRET ?? 'firstgear-dev-secret';
+/** Signing key: JWT_SECRET from the environment, otherwise a random key generated once and kept in server/.jwt-secret (git-ignored). */
+function loadSecret() {
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  const file = new URL('../.jwt-secret', import.meta.url);
+  try { return fs.readFileSync(file, 'utf8').trim(); } catch { /* first run */ }
+  const s = crypto.randomBytes(48).toString('hex');
+  fs.writeFileSync(file, s, { mode: 0o600 });
+  return s;
+}
+export const SECRET = loadSecret();
 export type Req = express.Request & { user?: any };
 export const STAFF = ['owner', 'staff'];
 export const auth = (...roles: string[]) => (req: Req, _res: any, next: any) => {

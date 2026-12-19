@@ -1,6 +1,6 @@
 export const fmtINR = (n: number | string) => '₹' + Math.round(Number(n)).toLocaleString('en-IN');
 export const tIST = (d: string | Date, o: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false }) => new Date(d).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', ...o });
-export const dIST = (d: string | Date) => new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
+export const dIST = (d: string | Date | null | undefined) => !d ? '-' : new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
 export const dtIST = (d: string | Date) => `${dIST(d)}, ${tIST(d)}`;
 export const ymd = (d: Date = new Date()) => new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 export const addDays = (s: string, n: number) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };

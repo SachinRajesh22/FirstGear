@@ -1,5 +1,5 @@
 import fs from 'node:fs'; import bcrypt from 'bcryptjs'; import { pool } from './db.js';
-import { AREAS, SCHOOL } from './geo.js'; import { modules } from './modules/index.js';
+import { AREAS, SCHOOL } from './geo.js'; import { modules } from './modules/index.js'; import { insertReference, SKILLS } from './reference.js';
 import { buildInvoiceLines, ymdIST, istDate, addDays, lessonMinutes, SHIFTS } from './rules.js';
 
 let seedN = 42; const rnd = () => (seedN = (seedN * 1664525 + 1013904223) % 4294967296) / 4294967296;
@@ -17,13 +17,9 @@ const user = async (role: string, name: string, email: string, phone = '') =>
 await user('owner', 'Anand Kulkarni (Owner)', 'owner@firstgear.in');
 await user('staff', 'Pooja Deshmukh (Front desk)', 'staff@firstgear.in');
 
-// Courses
-for (const c of [
-  ['TW', 'Two-Wheeler', 3500, 10, 30, 'scooter', false, false],
-  ['CL', 'Car Learner', 7500, 20, 45, 'car', false, false],
-  ['CLL', 'Car + Licence', 10500, 20, 45, 'car', true, false],
-  ['RF', 'Refresher', 700, 1, 60, 'car', false, true]] as any[])
-  await pool.query('INSERT INTO courses(code,name,price,lessons,lesson_minutes,vehicle_type,includes_licence_help,per_lesson,extra_lesson_price) VALUES($1,$2,$3,$4,$5,$6,$7,$8,450)', c);
+// Courses and skills (reference data shared with the real setup)
+await insertReference(pool);
+const SK = SKILLS;
 
 // Instructors: 10, three women, 6 morning / 4 evening
 const ALL_INSTRUCTORS: [string, 'F' | 'M', 'morning' | 'evening'][] = [['Ramesh Patil', 'M', 'morning'], ['Meera Joshi', 'F', 'morning'], ['Sanjay More', 'M', 'morning'], ['Kavita Pawar', 'F', 'morning'], ['Amit Shinde', 'M', 'morning'], ['Vikram Jadhav', 'M', 'morning'],
@@ -48,33 +44,6 @@ for (let i = 1; i <= 9; i++) {
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [car ? `Car ${i}` : `Scooter ${i - 6}`, `MH12-${car ? 'CA' : 'SC'}-${1000 + i * 37}`, car ? 'car' : 'scooter', st, ins, addDays(today, ri(20, 200)), svc, ri(8000, 40000), car ? 5000 : 3000, 0])).rows[0].id;
   (car ? carIds : scIds).push(id);
 }
-
-// Skills
-// code, name, vehicle, sort, stage, question, tip, drill
-const SK: [string, string, string, number, number, string, string, string][] = [
-  ['seat', 'Seat, mirrors and seatbelt', 'car', 1, 1, 'Sets seat, mirrors and seatbelt before moving?', 'Make the 3-step check a habit: seat, mirrors, belt, every single time.', 'Park, exit, re-enter and run the full cockpit check in 30 seconds. Repeat 5 times.'],
-  ['indicator', 'Indicator use', 'car', 2, 1, 'Indicates early and cancels it after the turn?', 'Signal at least 3 seconds before turning. Check the stalk is back to centre after.', 'Drive a block with 6 turns, calling out "signal, mirror, turn" aloud each time.'],
-  ['horn', 'Horn use', 'car', 3, 1, 'Uses the horn sensibly (blind corners, not in silent zones)?', 'Horn is a warning, not a scold. Short tap at blind bends and near cyclists.', 'Practise tapping the horn at 3 marked blind corners, then a no-horn zone drill.'],
-  ['half_clutch', 'Half clutch (biting point)', 'car', 4, 2, 'Finds the half-clutch biting point and holds it smoothly?', 'Lift the clutch slowly until the engine note dips, then hold your foot still.', 'In an empty lot, creep forward on half clutch only (no accelerator) 10 times.'],
-  ['gears', 'Gear shifting', 'car', 5, 2, 'Changes gears smoothly without looking down?', 'Clutch fully down, shift, release smoothly. Keep eyes on the road.', 'Shift 1-2-3-4 and back down on a straight road, 5 runs.'],
-  ['steering', 'Steering control', 'car', 6, 2, 'Steers smoothly with correct hand position?', 'Hands at 9 and 3. Push-pull steering, do not cross arms.', 'Slow figure-of-eight around two cones.'],
-  ['braking', 'Smooth braking', 'car', 7, 2, 'Brakes progressively and stops in the planned spot?', 'Squeeze the brake early and release slightly just before stopping to avoid a jerk.', 'Stop at 5 marked lines from 20 km/h with no jerk.'],
-  ['junction', 'Junctions and signals', 'car', 8, 3, 'Handles junctions, signals and right of way correctly?', 'Observe, slow, give way, then go. Never rush a yellow light.', 'Do 8 junctions in a quiet area narrating who has right of way.'],
-  ['lane', 'Lane discipline', 'car', 9, 3, 'Holds the lane and keeps safe following distance?', 'Look far ahead, not at the bonnet. Keep a 3-second gap.', 'A 10-minute straight-road drive holding the lane centre.'],
-  ['speed', 'Speed and distance control', 'car', 10, 3, 'Matches speed to the road and keeps a safe gap?', 'Ease off early instead of braking late. Read traffic 3 cars ahead.', 'Follow a slow vehicle for 5 minutes keeping a steady gap.'],
-  ['reverse', 'Reverse parking', 'car', 11, 4, 'Reverse-parks straight without touching the markers?', 'Use reference points: align the side mirror with the bay line, then turn the wheel fully.', 'Reverse into a marked bay 6 times, mirror-first.'],
-  ['hill', 'Hill start', 'car', 12, 4, 'Does a hill start without rolling back?', 'Handbrake up, find the biting point, add a little throttle, then release the handbrake.', 'Practise 8 hill starts on a gentle slope with handbrake only.'],
-  ['parallel', 'Parallel parking', 'car', 13, 4, 'Parallel-parks within 3 attempts?', 'Stop alongside the front car, reverse until at 45 degrees, straighten, then tuck in.', 'Park between two cones 5 times.'],
-  ['traffic', 'Heavy traffic handling', 'car', 14, 4, 'Stays calm and in control in dense traffic?', 'Keep your gap and use the clutch smoothly. Stay patient.', 'A 15-minute peak-hour drive on a main road.'],
-  ['helmet', 'Helmet and posture', 'scooter', 1, 1, 'Wears the helmet properly and sits with correct posture?', 'Strap tight. Elbows slightly bent, eyes level.', 'Mount, check posture, dismount, repeat 5 times.'],
-  ['indicator_s', 'Indicator use', 'scooter', 2, 1, 'Indicates early and switches it off after the turn?', 'Signal early, cancel after. Check the dash light.', 'Ride a loop with 6 turns signalling every time.'],
-  ['horn_s', 'Horn use', 'scooter', 3, 1, 'Uses the horn sensibly?', 'Short tap at blind spots. Avoid constant honking.', 'Practise at 3 blind corners.'],
-  ['balance', 'Balance and start', 'scooter', 4, 2, 'Balances well at low speed and starts smoothly?', 'Look ahead, not down. Smooth throttle at start.', 'Slow ride in a straight line between two rows of cones.'],
-  ['braking_s', 'Braking', 'scooter', 5, 2, 'Uses both brakes together and stops in a straight line?', 'Apply both brakes together, rear a little firmer on loose roads.', '10 stops from 20 km/h at a marked line.'],
-  ['turns', 'Turns', 'scooter', 6, 3, 'Takes turns at a safe speed with correct lean?', 'Slow before the turn, lean gently, do not brake mid-turn.', 'Ride 10 left and right turns.'],
-  ['uturn', 'U-turn', 'scooter', 7, 4, 'Completes a U-turn within the lane without a foot down?', 'Look through the turn and use a little rear brake with steady throttle.', 'Practise U-turns between two lines 8 times.'],
-  ['traffic_s', 'Traffic sense', 'scooter', 8, 4, 'Reads traffic and keeps safe spacing?', 'Keep clear of the blind spots of trucks. Watch car doors.', 'A 15-minute ride on a busy road.']];
-for (const s of SK) await pool.query('INSERT INTO skills(code,name,vehicle_type,sort,stage,question,tip,drill) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', s);
 
 // Learners
 const first = ['Aarav', 'Vivaan', 'Aditya', 'Ishaan', 'Rohan', 'Kabir', 'Arjun', 'Sai', 'Om', 'Yash', 'Priya', 'Ananya', 'Diya', 'Isha', 'Neha', 'Sneha', 'Riya', 'Kavya', 'Pooja', 'Tanvi', 'Siddharth', 'Rahul', 'Mihir', 'Pranav', 'Shruti', 'Aditi', 'Nikhil', 'Varun', 'Manasi', 'Gauri'];

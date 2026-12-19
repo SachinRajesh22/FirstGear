@@ -1,5 +1,7 @@
 import express from 'express'; import cors from 'cors'; import jwt from 'jsonwebtoken'; import bcrypt from 'bcryptjs'; import { z, ZodError } from 'zod';
-import { q, tx } from './db.js';
+import { q, tx, pool } from './db.js';
+import { ensureSchema } from './setup.js'; import { DEFAULTS, getSettings } from './settings.js'; import { AREAS } from './geo.js';
+await ensureSchema();
 import { bus, emit, notify, audit } from './events.js';
 import { auth, STAFF, SECRET, type Req } from './authz.js';
 import { modules } from './modules/index.js';
@@ -40,6 +42,30 @@ app.post('/api/public/enquiry', async (req, res) => {
   emit('lead', { id: l.id, name: l.name }); res.status(201).json(l);
 });
 app.get('/api/courses', async (_q, res) => res.json(await q('SELECT * FROM courses ORDER BY price')));
+const courseBody = z.object({ name: z.string().min(2), price: z.number().min(0), lessons: z.number().int().min(1).max(60), lesson_minutes: z.number().int().min(15).max(120), vehicle_type: z.enum(['car', 'scooter']),
+  includes_licence_help: z.boolean().default(false), per_lesson: z.boolean().default(false), extra_lesson_price: z.number().min(0).default(450) });
+app.post('/api/courses', auth(...STAFF), async (req, res) => {
+  const b = courseBody.extend({ code: z.string().regex(/^[A-Za-z0-9]{2,8}$/, 'Code: 2 to 8 letters or digits') }).parse(req.body); const code = b.code.toUpperCase();
+  const [dup] = await q('SELECT 1 FROM courses WHERE code=$1', [code]); if (dup) throw new HttpError(409, 'A course with this code already exists');
+  res.status(201).json((await q('INSERT INTO courses(code,name,price,lessons,lesson_minutes,vehicle_type,includes_licence_help,per_lesson,extra_lesson_price) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *', [code, b.name, b.price, b.lessons, b.lesson_minutes, b.vehicle_type, b.includes_licence_help, b.per_lesson, b.extra_lesson_price]))[0]);
+});
+app.put('/api/courses/:code', auth(...STAFF), async (req, res) => {
+  const b = courseBody.parse(req.body);
+  const [c] = await q('UPDATE courses SET name=$2,price=$3,lessons=$4,lesson_minutes=$5,vehicle_type=$6,includes_licence_help=$7,per_lesson=$8,extra_lesson_price=$9 WHERE code=$1 RETURNING *', [req.params.code, b.name, b.price, b.lessons, b.lesson_minutes, b.vehicle_type, b.includes_licence_help, b.per_lesson, b.extra_lesson_price]);
+  if (!c) throw new HttpError(404, 'Course not found'); res.json(c);
+});
+/** Owner overview: fleet by state and head counts. */
+app.get('/api/owner/overview', auth(...STAFF), async (_r, res) => {
+  const veh = await q(`SELECT v.id, v.label, v.type, v.status,
+    EXISTS (SELECT 1 FROM lessons l WHERE l.vehicle_id=v.id AND l.status IN ('scheduled','in_progress') AND now() >= l.start_ts AND now() < l.end_ts) AS running FROM vehicles v WHERE v.status <> 'retired' ORDER BY v.type, v.id`);
+  const state = (v: any) => (['in_service', 'broken_down'].includes(v.status) ? 'repair' : v.running ? 'running' : 'unused');
+  const fleet: any = { car: { total: 0, running: 0, unused: 0, repair: 0 }, scooter: { total: 0, running: 0, unused: 0, repair: 0 } };
+  for (const v of veh) { const f = fleet[v.type]; f.total++; f[state(v)]++; }
+  const [c] = await q(`SELECT (SELECT count(*) FROM users WHERE role IN ('owner','staff'))::int AS staff, (SELECT count(*) FROM instructors WHERE active)::int AS instructors,
+    (SELECT count(*) FROM learners)::int AS students, (SELECT count(*) FROM learners l WHERE EXISTS (SELECT 1 FROM enrollments e WHERE e.learner_id=l.id AND e.status='active'))::int AS active_students`);
+  const admins = await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('owner','staff') ORDER BY role DESC, id`);
+  res.json({ fleet, vehicles: veh.map((v: any) => ({ ...v, state: state(v) })), counts: c, admins });
+});
 app.get('/api/leads', auth(...STAFF), async (req, res) => res.json(await q(`SELECT * FROM leads ${req.query.status ? 'WHERE status=$1' : ''} ORDER BY (status='converted'), follow_up_on NULLS LAST, created_at DESC LIMIT 200`, req.query.status ? [req.query.status] : [])));
 app.post('/api/leads', auth(...STAFF), async (req, res) => res.status(201).json((await q(`INSERT INTO leads(name,phone,source,vehicle_interest,has_learner_licence,pickup_address,notes,follow_up_on) VALUES($1,$2,$3,$4,$5,$6,$7,CURRENT_DATE+1) RETURNING *`,
   (b => [b.name, b.phone, b.source, b.vehicle_interest, b.has_learner_licence ?? null, b.pickup_address ?? null, b.notes ?? null])(leadSchema.parse(req.body))))[0]));
@@ -53,16 +79,23 @@ app.get('/api/learners', auth(...STAFF, 'instructor'), async (req, res) => {
   const s = `%${String(req.query.search ?? '').toLowerCase()}%`;
   res.json(await q(`SELECT l.id,l.name,l.phone,l.pickup_address,l.has_learner_licence, e.course_code, e.id AS enrollment_id, e.lessons_total,
       (SELECT count(*) FROM lessons x WHERE x.enrollment_id=e.id AND NOT x.is_extra AND NOT x.is_trial AND x.status IN ('scheduled','in_progress','completed','late_cancelled','no_show'))::int AS used,
-      li.stage FROM learners l LEFT JOIN LATERAL (SELECT * FROM enrollments WHERE learner_id=l.id ORDER BY id DESC LIMIT 1) e ON true LEFT JOIN licences li ON li.learner_id=l.id
-      WHERE lower(l.name) LIKE $1 OR l.phone LIKE $1 ORDER BY l.name LIMIT 100`, [s]));
+      li.stage, li.test_date, li.ll_expires_on, l.preferred_instructor_gender, co.name AS course_name, co.includes_licence_help, i.name AS instructor_name,
+      COALESCE((SELECT sum(z.score) FROM (SELECT DISTINCT ON (r.skill_code) r.score FROM lesson_ratings r JOIN lessons ls ON ls.id=r.lesson_id WHERE r.learner_id=l.id ORDER BY r.skill_code, ls.start_ts DESC, r.id DESC) z), 0)::int AS points,
+      (SELECT count(*) * 10 FROM skills sk WHERE sk.vehicle_type = co.vehicle_type)::int AS max_points,
+      (SELECT n.status FROM test_ready_notices n WHERE n.learner_id=l.id ORDER BY n.id DESC LIMIT 1) AS ready_status
+      FROM learners l LEFT JOIN LATERAL (SELECT * FROM enrollments WHERE learner_id=l.id ORDER BY id DESC LIMIT 1) e ON true LEFT JOIN courses co ON co.code=e.course_code LEFT JOIN instructors i ON i.id=e.primary_instructor_id LEFT JOIN licences li ON li.learner_id=l.id
+      WHERE lower(l.name) LIKE $1 OR l.phone LIKE $1 ORDER BY l.name LIMIT 200`, [s]));
 });
 const learnerSchema = z.object({ name: z.string().min(2), phone: z.string().regex(/^\d{10}$/), email: z.string().email().optional(), address: z.string().optional(), pickup_address: z.string().optional(),
   has_learner_licence: z.boolean().default(false), preferred_instructor_gender: z.enum(['F', 'M']).nullable().optional(), guardian_name: z.string().optional(), guardian_phone: z.string().optional(), dob: z.string().optional() });
 app.post('/api/learners', auth(...STAFF), async (req, res) => {
   const b = learnerSchema.parse(req.body);
   const [dup] = await q('SELECT id FROM learners WHERE phone=$1', [b.phone]); if (dup) throw new HttpError(409, `A learner with this phone already exists (#${dup.id})`);
-  const [l] = await q(`INSERT INTO learners(name,phone,email,address,pickup_address,has_learner_licence,preferred_instructor_gender,guardian_name,guardian_phone,dob) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-    [b.name, b.phone, b.email, b.address, b.pickup_address, b.has_learner_licence, b.preferred_instructor_gender ?? null, b.guardian_name, b.guardian_phone, b.dob]);
+  // pick-up coordinates: a known area named in the address, otherwise the school's own location (planner travel estimates need a point)
+  const school = (await getSettings()).school; const area = Object.keys(AREAS).find(a => (b.pickup_address ?? '').toLowerCase().includes(a.toLowerCase()));
+  const pt = area ? AREAS[area] : { lat: school.lat, lng: school.lng };
+  const [l] = await q(`INSERT INTO learners(name,phone,email,address,pickup_address,has_learner_licence,preferred_instructor_gender,guardian_name,guardian_phone,dob,lat,lng) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [b.name, b.phone, b.email, b.address, b.pickup_address, b.has_learner_licence, b.preferred_instructor_gender ?? null, b.guardian_name, b.guardian_phone, b.dob, pt.lat, pt.lng]);
   res.status(201).json(l);
 });
 app.get('/api/learners/:id', auth(), async (req: Req, res) => {
@@ -164,22 +197,22 @@ app.post('/api/lessons/:id/start', auth('instructor', ...STAFF), async (req, res
   emit('lesson', { id: l.id, action: 'started' }); res.json(l);
 });
 app.post('/api/lessons/:id/complete', auth('instructor', ...STAFF), async (req: Req, res) => {
-  const b = z.object({ scores: z.array(z.object({ skill: z.string(), score: z.number().int().min(1).max(5) })).min(1, 'Answer at least one question'), distance_km: z.number().min(0).max(200).optional(), smoothness_score: z.number().int().min(0).max(100).optional(), note: z.string().optional() }).parse(req.body);
+  const b = z.object({ scores: z.array(z.object({ skill: z.string(), score: z.number().int().min(1).max(10) })).min(1, 'Answer at least one question'), distance_km: z.number().min(0).max(200).optional(), smoothness_score: z.number().int().min(0).max(100).optional(), note: z.string().optional() }).parse(req.body);
   const out = await tx(async c => {
     const { rows: [l] } = await c.query('SELECT * FROM lessons WHERE id=$1 FOR UPDATE', [req.params.id]); if (!l) throw new HttpError(404, 'Not found');
     if (!['scheduled', 'in_progress'].includes(l.status)) throw new HttpError(409, `Lesson is ${l.status}`);
     const { rows: names } = await c.query('SELECT code,name FROM skills'); const nm = new Map(names.map((s: any) => [s.code, s.name]));
     for (const r of b.scores) { if (!nm.has(r.skill)) throw new HttpError(422, `Unknown question ${r.skill}`);
-      await c.query(`INSERT INTO lesson_ratings(lesson_id,learner_id,skill_code,rating,score) VALUES($1,$2,$3,$4,$5) ON CONFLICT (lesson_id,skill_code) DO UPDATE SET score=EXCLUDED.score, rating=EXCLUDED.rating`, [l.id, l.learner_id, r.skill, r.score >= 4 ? 'good' : 'needs_work', r.score]); }
+      await c.query(`INSERT INTO lesson_ratings(lesson_id,learner_id,skill_code,rating,score) VALUES($1,$2,$3,$4,$5) ON CONFLICT (lesson_id,skill_code) DO UPDATE SET score=EXCLUDED.score, rating=EXCLUDED.rating`, [l.id, l.learner_id, r.skill, r.score >= 7 ? 'good' : 'needs_work', r.score]); }
     const overall = Math.round((b.scores.reduce((s, r) => s + r.score, 0) / b.scores.length) * 10) / 10;
-    const strong = b.scores.filter(r => r.score >= 4).map(r => nm.get(r.skill)), weak = b.scores.filter(r => r.score <= 2).map(r => nm.get(r.skill));
-    const summary = b.note ?? `Lesson rating ${overall}/5.${strong.length ? ` Strong: ${strong.join(', ')}.` : ''}${weak.length ? ` Needs more practice: ${weak.join(', ')}.` : ''}`;
+    const strong = b.scores.filter(r => r.score >= 9).map(r => nm.get(r.skill)), weak = b.scores.filter(r => r.score <= 5).map(r => nm.get(r.skill));
+    const summary = b.note ?? `Lesson rating ${overall}/10.${strong.length ? ` Validated: ${strong.join(', ')}.` : ''}${weak.length ? ` Needs more practice: ${weak.join(', ')}.` : ''}`;
     const { rows: [u] } = await c.query(`UPDATE lessons SET status='completed', actual_start=COALESCE(actual_start,start_ts), actual_end=now(), distance_km=$2, smoothness_score=$3, summary=$4, overall_rating=$5 WHERE id=$1 RETURNING *`, [l.id, b.distance_km ?? null, b.smoothness_score ?? null, summary, overall]);
     if (b.distance_km && l.vehicle_id) await c.query('UPDATE vehicles SET odometer_km = odometer_km + $2 WHERE id=$1', [l.vehicle_id, Math.round(b.distance_km)]);
     return u;
   });
   const p = await computeProgress(out.learner_id);
-  await notify(out.learner_id, `Lesson summary: ${out.summary}${p?.overall ? ` Overall progress rating: ${p.overall}/5.` : ''}`, 'summary'); emit('lesson', { id: out.id, action: 'completed' });
+  await notify(out.learner_id, `Lesson summary: ${out.summary}${p?.overall ? ` Overall progress rating: ${p.overall}/10.` : ''}`, 'summary'); emit('lesson', { id: out.id, action: 'completed' });
   res.json({ ...out, progress: p ? { overall: p.overall, label: p.overallLabel, suggestions: p.suggestions } : null });
 });
 // Instructor's day: one card per learner with rating, trend and focus areas
@@ -256,6 +289,19 @@ app.post('/api/fines', auth(...STAFF), async (req, res) => {
 });
 
 // ---------- licences ----------
+/** Instructor tells admin a Car + Licence learner has reached the readiness score. Admin can then book the RTO test date. */
+app.post('/api/learners/:id/test-ready', auth('instructor', ...STAFF), async (req: Req, res) => {
+  const id = +req.params.id; await guard(req, id);
+  const p = await computeProgress(id); if (!p) throw new HttpError(404, 'Learner is not enrolled');
+  if (!p.licenceCourse) throw new HttpError(422, 'RTO test booking applies to the Car + Licence course only');
+  if (p.readiness.pct < p.readiness.threshold) throw new HttpError(422, `Score is ${p.readiness.pct}%. The learner needs at least ${p.readiness.threshold}% before the RTO test can be requested.`);
+  const [open] = await q(`SELECT id FROM test_ready_notices WHERE learner_id=$1 AND status='pending'`, [id]); if (open) return res.json({ ...open, duplicate: true });
+  const [n] = await q(`INSERT INTO test_ready_notices(learner_id,instructor_id,points,max_points,pct) VALUES($1,$2,$3,$4,$5) RETURNING *`, [id, req.user.instructorId ?? null, p.points, p.maxPoints, p.pct]);
+  const [le] = await q('SELECT name FROM learners WHERE id=$1', [id]);
+  await notify(null, `${req.user.name} says ${le.name} is ready for the RTO test (${p.points}/${p.maxPoints}, ${p.pct}%). Please book a test date.`, 'test_ready', 'app', 'staff');
+  emit('test_ready', { learner: le.name }); res.status(201).json(n);
+});
+app.get('/api/test-ready', auth(...STAFF), async (_r, res) => res.json(await q(`SELECT n.*, le.name AS learner_name, i.name AS instructor_name, li.test_date FROM test_ready_notices n JOIN learners le ON le.id=n.learner_id LEFT JOIN instructors i ON i.id=n.instructor_id LEFT JOIN licences li ON li.learner_id=n.learner_id ORDER BY (n.status='pending') DESC, n.id DESC`)));
 app.get('/api/licences', auth(...STAFF), async (_r, res) => {
   const rows = await q(`SELECT li.*, le.name, le.phone, (li.ll_expires_on - CURRENT_DATE) AS days_to_expiry, (li.earliest_test_on - CURRENT_DATE) AS days_to_eligible,
      COALESCE((SELECT sum(i.grand_total)-COALESCE(sum((SELECT sum(amount) FROM payments p WHERE p.invoice_id=i.id)),0) FROM invoices i WHERE i.learner_id=le.id AND i.kind='course'),0)::float AS balance_due
@@ -270,6 +316,12 @@ app.patch('/api/licences/:learnerId', auth(...STAFF), async (req, res) => {
     if (b.test_date) {
       if (!issued) throw new HttpError(422, "Record the learner's licence issue date first");
       const err = validateTestDate(issued, b.test_date); if (err) throw new HttpError(422, err);
+      const { rows: [lc] } = await c.query(`SELECT bool_or(co.includes_licence_help) AS lic FROM enrollments e JOIN courses co ON co.code=e.course_code WHERE e.learner_id=$1 AND e.status='active'`, [req.params.learnerId]);
+      if (lc?.lic) {
+        const { rows: [nt] } = await c.query(`SELECT id FROM test_ready_notices WHERE learner_id=$1 AND status IN ('pending','booked') ORDER BY id DESC LIMIT 1`, [req.params.learnerId]);
+        if (!nt) throw new HttpError(422, 'The instructor has not confirmed this learner is ready. The RTO test date can be booked only after the instructor sends the ready notice.');
+        await c.query(`UPDATE test_ready_notices SET status='booked' WHERE learner_id=$1 AND status='pending'`, [req.params.learnerId]);
+      }
       const { rows: [due] } = await c.query(`SELECT COALESCE(sum(i.grand_total),0) - COALESCE(sum((SELECT sum(amount) FROM payments p WHERE p.invoice_id=i.id)),0) AS bal FROM invoices i WHERE i.learner_id=$1 AND i.kind='course'`, [req.params.learnerId]);
       if (Number(due.bal) > 0.01) throw new HttpError(422, `Clear the balance of Rs ${Number(due.bal).toFixed(0)} before booking the test`);
     }
@@ -332,6 +384,89 @@ app.get('/api/events', auth(), (req, res) => {
   const on = (e: any) => res.write(`data: ${JSON.stringify(e)}\n\n`); bus.on('evt', on); res.write(': connected\n\n');
   const ping = setInterval(() => res.write(': ping\n\n'), 25000); req.on('close', () => { bus.off('evt', on); clearInterval(ping); });
 });
+
+// ---------- first-run setup, team and fleet management ----------
+const pw = z.string().min(8, 'Password must be at least 8 characters');
+const newUser = async (c: { query: typeof pool.query }, role: string, name: string, email: string, password: string, phone?: string) => {
+  const em = email.toLowerCase();
+  const { rows: [dup] } = await c.query('SELECT id FROM users WHERE email=$1', [em]); if (dup) throw new HttpError(409, 'That email is already used by another account');
+  const { rows: [u] } = await c.query('INSERT INTO users(role,name,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id', [role, name, em, phone ?? '', bcrypt.hashSync(password, 10)]);
+  return u.id as number;
+};
+const tokenFor = (u: { id: number; role: string; name: string }) => { const user = { id: u.id, role: u.role, name: u.name, learnerId: null, instructorId: null }; return { token: jwt.sign(user, SECRET, { expiresIn: '12h' }), user }; };
+app.get('/api/setup/status', async (_r, res) => res.json({ needsSetup: Number((await q('SELECT count(*) n FROM users'))[0].n) === 0 }));
+app.post('/api/setup', async (req, res) => {
+  const b = z.object({ school_name: z.string().min(2), name: z.string().min(2), email: z.string().email(), password: pw }).parse(req.body);
+  const out = await tx(async c => {
+    await c.query('LOCK TABLE users IN EXCLUSIVE MODE');
+    const { rows: [n] } = await c.query('SELECT count(*)::int n FROM users'); if (n.n > 0) throw new HttpError(409, 'Setup is already done. Please sign in.');
+    const id = await newUser(c as any, 'owner', b.name, b.email, b.password);
+    await c.query(`INSERT INTO settings(key,value) VALUES('school',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify({ ...DEFAULTS.school, name: b.school_name })]);
+    return { id, role: 'owner', name: b.name };
+  });
+  res.status(201).json(tokenFor(out));
+});
+app.get('/api/team', auth(...STAFF), async (_r, res) => res.json({
+  staff: await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('owner','staff') ORDER BY id`),
+  instructors: await q(`SELECT i.*, u.email, u.phone,
+    (SELECT count(*) FROM lessons l WHERE l.instructor_id=i.id AND l.status='completed')::int AS lessons_done,
+    (SELECT count(DISTINCT l.learner_id) FROM lessons l WHERE l.instructor_id=i.id AND l.status IN ('scheduled','in_progress','completed'))::int AS learners,
+    (SELECT round(avg(l.overall_rating),1)::float FROM lessons l WHERE l.instructor_id=i.id AND l.overall_rating IS NOT NULL) AS avg_given,
+    EXISTS (SELECT 1 FROM leave lv WHERE lv.instructor_id=i.id AND CURRENT_DATE BETWEEN lv.from_date AND lv.to_date) AS on_leave
+    FROM instructors i LEFT JOIN users u ON u.id=i.user_id ORDER BY i.active DESC, i.id`),
+}));
+app.post('/api/staff', auth('owner'), async (req, res) => {
+  const b = z.object({ name: z.string().min(2), email: z.string().email(), password: pw, phone: z.string().optional() }).parse(req.body);
+  const id = await newUser({ query: pool.query.bind(pool) } as any, 'staff', b.name, b.email, b.password, b.phone);
+  res.status(201).json({ id });
+});
+app.post('/api/instructors', auth(...STAFF), async (req, res) => {
+  const b = z.object({ name: z.string().min(2), email: z.string().email(), password: pw, phone: z.string().optional(), gender: z.enum(['F', 'M']), shift: z.enum(['morning', 'evening']),
+    hourly_rate: z.number().min(0).max(5000).default(250), qualifications: z.array(z.enum(['car', 'scooter'])).min(1).default(['car', 'scooter']) }).parse(req.body);
+  const out = await tx(async c => {
+    const uid = await newUser(c as any, 'instructor', b.name, b.email, b.password, b.phone);
+    const { rows: [i] } = await c.query('INSERT INTO instructors(user_id,name,gender,shift,hourly_rate,qualifications) VALUES($1,$2,$3,$4,$5,$6) RETURNING *', [uid, b.name, b.gender, b.shift, b.hourly_rate, b.qualifications]);
+    return i;
+  });
+  await audit((req as Req).user.name, 'create', 'instructor', out.id); res.status(201).json(out);
+});
+app.patch('/api/instructors/:id', auth(...STAFF), async (req, res) => {
+  const id = +req.params.id; const b = z.object({ hourly_rate: z.number().min(0).max(5000).optional(), shift: z.enum(['morning', 'evening']).optional(), active: z.boolean().optional() }).parse(req.body);
+  if (b.active === false) { const [f] = await q(`SELECT count(*)::int n FROM lessons WHERE instructor_id=$1 AND status='scheduled' AND start_ts > now()`, [id]); if (f.n) throw new HttpError(409, `This instructor still has ${f.n} upcoming lessons. Move or cancel them first.`); }
+  const [i] = await q('UPDATE instructors SET hourly_rate=COALESCE($2,hourly_rate), shift=COALESCE($3,shift), active=COALESCE($4,active) WHERE id=$1 RETURNING *', [id, b.hourly_rate ?? null, b.shift ?? null, b.active ?? null]);
+  if (!i) throw new HttpError(404, 'Instructor not found'); res.json(i);
+});
+app.post('/api/vehicles', auth(...STAFF), async (req, res) => {
+  const b = z.object({ label: z.string().min(1), reg_no: z.string().min(4), type: z.enum(['car', 'scooter']), transmission: z.enum(['manual', 'automatic']).default('manual'),
+    insurance_expiry: z.string().optional(), puc_expiry: z.string().optional(), next_service_on: z.string().optional(), odometer_km: z.number().int().min(0).default(0) }).parse(req.body);
+  const s = (await getSettings()).school;
+  const [dup] = await q('SELECT id FROM vehicles WHERE reg_no=$1', [b.reg_no.toUpperCase()]); if (dup) throw new HttpError(409, 'A vehicle with this registration number already exists');
+  const [v] = await q(`INSERT INTO vehicles(label,reg_no,type,transmission,insurance_expiry,puc_expiry,next_service_on,odometer_km,last_service_km,lat,lng) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$10) RETURNING *`,
+    [b.label, b.reg_no.toUpperCase(), b.type, b.transmission, b.insurance_expiry || null, b.puc_expiry || null, b.next_service_on || null, b.odometer_km, s.lat, s.lng]);
+  res.status(201).json(v);
+});
+app.patch('/api/vehicles/:id', auth(...STAFF), async (req, res) => {
+  const id = +req.params.id; const b = z.object({ status: z.enum(['available', 'retired']).optional(), insurance_expiry: z.string().nullable().optional(), puc_expiry: z.string().nullable().optional(), next_service_on: z.string().nullable().optional() }).parse(req.body);
+  if (b.status === 'retired') { const [f] = await q(`SELECT count(*)::int n FROM lessons WHERE vehicle_id=$1 AND status='scheduled' AND start_ts > now()`, [id]); if (f.n) throw new HttpError(409, `This vehicle still has ${f.n} upcoming lessons. Move or cancel them first.`); }
+  const sets: string[] = [], vals: any[] = [id];
+  for (const [k, v] of Object.entries(b)) if (v !== undefined) { vals.push(v); sets.push(`${k}=$${vals.length}`); }
+  if (!sets.length) throw new HttpError(400, 'Nothing to update');
+  const [v] = await q(`UPDATE vehicles SET ${sets.join(',')} WHERE id=$1 RETURNING *`, vals); if (!v) throw new HttpError(404, 'Vehicle not found'); res.json(v);
+});
+/** Give a learner (or their parent) a portal login. */
+app.post('/api/learners/:id/account', auth(...STAFF), async (req, res) => {
+  const id = +req.params.id; const b = z.object({ who: z.enum(['learner', 'parent']).default('learner'), email: z.string().email(), password: pw }).parse(req.body);
+  const [l] = await q('SELECT * FROM learners WHERE id=$1', [id]); if (!l) throw new HttpError(404, 'Learner not found');
+  if (b.who === 'learner' && l.user_id) throw new HttpError(409, 'This learner already has a login');
+  const uid = await tx(async c => {
+    const u = await newUser(c as any, b.who, b.who === 'learner' ? l.name : `Parent of ${l.name}`, b.email, b.password, b.who === 'learner' ? l.phone : l.guardian_phone);
+    await c.query(b.who === 'learner' ? 'UPDATE learners SET user_id=$2 WHERE id=$1' : 'UPDATE learners SET parent_user_id=$2 WHERE id=$1', [id, u]); return u;
+  });
+  res.status(201).json({ user_id: uid });
+});
+
+import calendarRoutes from './calendar.js';
+calendarRoutes(app);
 
 // feature modules (scheduling engine, comms, finance, operations) mount their own routes
 for (const m of modules) { const mod = await import(`./modules/${m}/routes.js`); mod.default(app); }

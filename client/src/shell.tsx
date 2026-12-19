@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, BadgeCheck, CalendarDays, Car, CornerDownLeft, IndianRupee, LayoutDashboard, LogOut, Mail, Menu, MessageCircle, Moon, Receipt, Search, Sparkles, Sun, UserPlus, Users, Wrench, X } from 'lucide-react';
+import { Bell, BadgeCheck, CalendarDays, Car, CornerDownLeft, IndianRupee, BookOpen, LayoutDashboard, LogOut, Mail, Menu, MessageCircle, Moon, Receipt, Search, Sparkles, Sun, UserCog, UserPlus, Users, Wrench, X } from 'lucide-react';
 import { api, dtIST } from './api'; import { useAuth, useLiveStatus } from './auth'; import { cx, Kbd, Skeleton } from './ui'; import { Logo, LiveDot } from './brand'; import { Avatar, ThemeToggle, useTheme } from './fx'; import { useToast } from './toast';
 
 export const staffNav: [string, string, any, string?][] = [['/app', 'Dashboard', LayoutDashboard], ['/app/schedule', 'Schedule', CalendarDays], ['/app/planner', 'Smart planner', Sparkles], ['/app/whatsapp', 'WhatsApp', MessageCircle], ['/app/finance', 'Finance', IndianRupee], ['/app/operations', 'Operations', Wrench],
-  ['/app/enquiries', 'Enquiries', UserPlus], ['/app/learners', 'Learners', Users], ['/app/licences', 'Licences', BadgeCheck], ['/app/fleet', 'Fleet', Car], ['/app/billing', 'Billing', Receipt], ['/app/outbox', 'Messages', Mail]];
+  ['/app/enquiries', 'Enquiries', UserPlus], ['/app/learners', 'Learners', Users], ['/app/courses', 'Courses', BookOpen], ['/app/licences', 'Licences', BadgeCheck], ['/app/fleet', 'Fleet', Car], ['/app/team', 'Team', UserCog], ['/app/billing', 'Billing', Receipt]];
 
 export function StaffShell() {
   const { user, logout } = useAuth(); const nav = useNavigate(); const loc = useLocation(); const toast = useToast();

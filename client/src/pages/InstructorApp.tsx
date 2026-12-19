@@ -1,6 +1,4 @@
 import { useState } from 'react'; import { CalendarDays, CalendarClock, LogOut, MapPin, Mic, Car, Play, ClipboardCheck, ChevronLeft, AlertTriangle, Phone, Sparkles } from 'lucide-react'; import { api, tIST, ymd, addDays } from '../api'; import { useAuth, useLoad, useLive } from '../auth'; import { Btn, Badge, Spinner, ErrorMsg, Empty, Skeleton, cx } from '../ui'; import { ProgressView, RatingPill, Stars, tone } from '../components'; import { greeting, firstName, fireConfetti, ThemeToggle, ProgressRing, Avatar } from '../fx'; import { Logo } from '../brand'; import { useToast, useConfirm } from '../toast'; import { LiveDot } from '../brand'; import { useLiveStatus } from '../auth';
-const LEGEND = ['Cannot do yet', 'Needs a lot of help', 'Needs some help', 'Mostly confident', 'Confident'];
-const emoji = ['😟', '😕', '🙂', '😀', '🤩'];
 const stripe = (s: string) => s === 'completed' ? 'from-emerald-500 to-teal-500' : s === 'in_progress' ? 'from-amber-400 to-orange-500' : s === 'needs_reschedule' ? 'from-red-500 to-rose-500' : 'from-indigo-500 to-violet-500';
 export default function InstructorApp() {
   const { user, logout } = useAuth(); const toast = useToast(); const [day, setDay] = useState(ymd()); const { data, reload, err } = useLoad(() => api(`/instructor/today?date=${day}`), [day]);
@@ -19,7 +17,7 @@ export default function InstructorApp() {
       <ul className="grid gap-3 sm:grid-cols-2">{data.map((c: any, i: number) => <li key={c.id} className="rise" style={{ animationDelay: `${i * 60}ms` }}><button onClick={() => setOpen(c)} className="card-lift relative w-full overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 pl-5 text-left shadow-[var(--shadow-sm)] active:scale-[0.98]">
         <span className={cx('absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b', stripe(c.status))} />
         <div className="flex items-start justify-between gap-2"><div className="flex items-center gap-3"><Avatar name={c.learner_name} size={42} /><div><div className="text-xl font-extrabold tabular-nums leading-tight">{tIST(c.start_ts)}<span className="text-xs font-medium text-zinc-500"> to {tIST(c.end_ts)}</span></div><div className="font-semibold">{c.learner_name}</div></div></div><RatingPill v={c.overall} /></div>
-        <div className="mt-2 flex items-center gap-2 text-xs text-zinc-600"><Stars v={c.overall} /><span>{c.overall === null ? 'not rated' : c.overallLabel}</span>{c.trendDelta !== 0 && <span className={c.trendDelta > 0 ? 'font-bold text-emerald-600' : 'font-bold text-red-600'}>{c.trendDelta > 0 ? '▲' : '▼'} {Math.abs(c.trendDelta)}</span>}</div>
+        <div className="mt-2 flex items-center gap-2 text-xs text-zinc-600"><span className="font-bold tabular-nums">{c.overall === null ? '-' : `${c.overall}/10`}</span><span>{c.overall === null ? 'not rated' : c.overallLabel}</span>{c.trendDelta !== 0 && <span className={c.trendDelta > 0 ? 'font-bold text-emerald-600' : 'font-bold text-red-600'}>{c.trendDelta > 0 ? '▲' : '▼'} {Math.abs(c.trendDelta)}</span>}</div>
         <div className="mt-1.5 text-xs text-zinc-500">Lesson {Math.min(c.completed + (c.status === 'completed' ? 0 : 1), c.total)} of {c.total} · {c.course_name} · {c.vehicle_label}</div>
         {c.focus.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{c.focus.map((f: string) => <Badge key={f} t="amber">{f}</Badge>)}</div>}
         <div className="mt-2 flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-1 text-xs text-zinc-500"><MapPin size={12} className="shrink-0" /><span className="truncate">{c.pickup_address ?? 'at school'}</span></span><Badge t={c.status === 'completed' ? 'green' : c.status === 'in_progress' ? 'amber' : c.status === 'needs_reschedule' ? 'red' : 'blue'}>{c.status.replace('_', ' ')}</Badge></div></button></li>)}</ul>}
@@ -38,30 +36,147 @@ function Detail({ card, onClose, onInfo }: { card: any; onClose: () => void; onI
     <div className="mb-3 flex items-center justify-between"><Btn variant="outline" size="sm" onClick={onClose}><ChevronLeft size={14} />Back to list</Btn><Badge t={status === 'completed' ? 'green' : status === 'in_progress' ? 'amber' : 'blue'}>{status.replace('_', ' ')}</Badge></div>
     <div className="mb-4 flex items-center gap-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-[var(--shadow-sm)]"><Avatar name={card.learner_name} size={52} /><div className="min-w-0"><h2 className="text-xl font-extrabold tracking-tight">{card.learner_name}</h2><div className="text-sm text-zinc-600">{tIST(card.start_ts)} to {tIST(card.end_ts)} · <Car size={12} className="inline" /> {card.vehicle_label} · {card.course_name}</div><div className="text-sm text-zinc-600"><MapPin size={12} className="inline" /> {card.pickup_address ?? 'at school'}{card.pref === 'F' && ' · prefers woman instructor'}{card.phone && <> · <a className="font-semibold text-brand-600" href={`tel:${card.phone}`}><Phone size={11} className="inline" /> {card.phone}</a></>}</div></div></div>
     {open && <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">{status === 'scheduled' && <Btn size="lg" variant="accent" onClick={start}><Play size={16} />Start lesson</Btn>}<Btn size="lg" variant={status === 'in_progress' ? 'solid' : 'outline'} onClick={() => setForm(true)}><ClipboardCheck size={16} />Evaluate lesson</Btn><Btn size="lg" variant="outline" onClick={brk}><AlertTriangle size={16} />Car issue</Btn></div>}
-    {!pr ? <Spinner /> : <ProgressView pr={pr} />}
+    {!pr ? <Spinner /> : <><ReadyNotice pr={pr} learnerId={card.learner_id} onSent={reload} /><ProgressView pr={pr} /></>}
     {form && pr && <Evaluate lesson={card} pr={pr} onClose={() => setForm(false)} onDone={() => { setForm(false); setStatus('completed'); reload(); }} />}
   </div></div>;
 }
-/** Dynamic checklist: questions come from the learner's current stage, weakest areas first. Each answer is 1-5. */
+/** Evaluation form. Criteria arrive in priority order (weakest first); a 9 or 10 validates a criterion and sends it to the bottom next time. */
 function Evaluate({ lesson, pr, onClose, onDone }: any) {
   const toast = useToast();
-  const [all, setAll] = useState(false); const [ans, setAns] = useState<Record<string, number>>({}); const [note, setNote] = useState(''); const [err, setErr] = useState(''); const [rec, setRec] = useState(false); const [busy, setBusy] = useState(false); const [popped, setPopped] = useState('');
-  const qs = pr.skills.filter((s: any) => all || s.suggested || (s.unlocked && s.stage >= pr.stageNow - 0)).sort((a: any, b: any) => Number(b.suggested) - Number(a.suggested) || a.stage - b.stage);
-  const vals = Object.values(ans); const live = vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : null;
-  const voice = () => { const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition; if (!SR) return toast.warn('Voice notes need Chrome'); const s = new SR(); s.lang = 'en-IN'; s.onresult = (e: any) => setNote((n: string) => (n + ' ' + e.results[0][0].transcript).trim()); s.onend = () => setRec(false); setRec(true); s.start(); };
-  const submit = async () => { setBusy(true); try { await api(`/lessons/${lesson.id}/complete`, { method: 'POST', body: { scores: Object.entries(ans).map(([skill, score]) => ({ skill, score })), note: note || undefined } }); fireConfetti({ count: live && live >= 4 ? 220 : 140 }); toast.success(live !== null ? `Lesson rated ${live}/5. Nicely done!` : 'Evaluation saved', 'Evaluation saved'); onDone(); } catch (e: any) { setErr(e.message); setBusy(false); } };
-  const pick = (code: string, n: number) => { setPopped(code + n); setAns(a => { const c = { ...a }; if (c[code] === n) delete c[code]; else c[code] = n; return c; }); };
-  return <div className="fixed inset-0 z-50 overflow-auto bg-[var(--bg)]" style={{ animation: 'modal-in .25s both' }}><div className="mx-auto max-w-2xl p-3 pb-32">
-    <div className="glass sticky top-0 z-10 -mx-3 mb-3 flex items-center justify-between border-b border-zinc-200 px-3 py-2.5"><div className="min-w-0"><div className="truncate font-bold">{lesson.learner_name}</div><div className="text-xs text-zinc-500">Answer 1 to 5. Skip what you did not cover.</div></div><div className="flex items-center gap-2"><div className="text-right text-[10px] font-bold uppercase tracking-wide text-zinc-500">This lesson<div><RatingPill v={live} /></div></div><Btn variant="ghost" size="sm" onClick={onClose}>Close</Btn></div></div>
-    <ErrorMsg>{err}</ErrorMsg>
-    <div className="mb-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">{LEGEND.map((l, i) => <span key={l}>{emoji[i]} <b>{i + 1}</b> {l}</span>)}</div>
-    <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-zinc-200"><div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-teal-400 transition-all duration-500" style={{ width: `${(vals.length / Math.max(1, qs.length)) * 100}%` }} /></div>
-    <ul className="space-y-3">{qs.map((s: any) => <li key={s.code} className={cx('rounded-2xl border bg-white p-4 shadow-[var(--shadow-sm)] transition-colors', s.suggested ? 'border-brand-300' : 'border-zinc-200', !!ans[s.code] && 'border-emerald-300')}>
-      <div className="flex items-start justify-between gap-2"><div className="text-sm font-bold">{s.question ?? s.name}</div>{s.suggested && <Badge t="amber">focus</Badge>}</div>
-      <div className="mb-3 mt-0.5 flex items-center gap-2 text-xs text-zinc-500"><span>{s.name}</span>{s.score !== null && <span>· last: {s.score}/5</span>}</div>
-      <div className="grid grid-cols-5 gap-1.5">{[1, 2, 3, 4, 5].map(n => <button key={n} aria-pressed={ans[s.code] === n} aria-label={`${n} of 5, ${LEGEND[n - 1]}`} onClick={() => pick(s.code, n)} onAnimationEnd={() => setPopped('')} className={cx('flex min-h-[52px] flex-col items-center justify-center rounded-xl border text-lg font-extrabold transition-all duration-150 active:scale-90', ans[s.code] === n ? tone(n) + ' border-transparent shadow-lg' : 'border-zinc-300 bg-white text-zinc-700 hover:border-brand-400 hover:bg-brand-50', popped === s.code + n && 'pop')}>{n}<span className="text-xs leading-none">{ans[s.code] === n ? emoji[n - 1] : ''}</span></button>)}</div></li>)}</ul>
-    <button className="mt-4 text-sm font-semibold text-brand-600 underline" onClick={() => setAll(!all)}>{all ? 'Show recommended questions only' : `Show all questions (${pr.skills.length})`}</button>
-    <div className="mt-3"><textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Optional note for the learner and parent (or tap Voice note)" className="h-20 w-full rounded-xl border border-zinc-300 bg-white p-3 text-sm" /></div>
-    <div className="glass fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 p-3 pb-[max(env(safe-area-inset-bottom),12px)]"><div className="mx-auto flex max-w-2xl gap-2"><Btn variant="outline" size="lg" onClick={voice}><Mic size={16} className={rec ? 'text-red-500' : ''} />{rec ? 'Listening...' : 'Voice'}</Btn><Btn size="lg" className="flex-1" disabled={!vals.length || busy} onClick={submit}>{busy ? 'Saving...' : `Save evaluation (${vals.length} answered)`}</Btn></div></div></div></div>;
+  const [ans, setAns] = useState<Record<string, number>>({});
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [rec, setRec] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const qs: any[] = pr.skills;
+  const vals = Object.values(ans);
+  const live = vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : null;
+
+  const voice = () => {
+    const SR = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
+    if (!SR) return toast.warn('Voice notes need Chrome');
+    const s = new SR();
+    s.lang = 'en-IN';
+    s.onresult = (e: any) => setNote((n: string) => (n + ' ' + e.results[0][0].transcript).trim());
+    s.onend = () => setRec(false);
+    setRec(true);
+    s.start();
+  };
+  const submit = async () => {
+    if (!vals.length) return setErr('Score at least one criterion');
+    setBusy(true);
+    setErr('');
+    try {
+      await api(`/lessons/${lesson.id}/complete`, { method: 'POST', body: { scores: Object.entries(ans).map(([skill, score]) => ({ skill, score })), note: note || undefined } });
+      if (live !== null && live >= 8) fireConfetti({ count: 160 });
+      toast.success(live !== null ? `Lesson rated ${live}/10. Saved.` : 'Evaluation saved');
+      onDone();
+    } catch (x: any) {
+      setErr(x.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pick = (code: string, n: number) =>
+    setAns(a => {
+      const c = { ...a };
+      if (c[code] === n) delete c[code];
+      else c[code] = n;
+      return c;
+    });
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-auto bg-[var(--bg)]" style={{ animation: 'modal-in .25s both' }}>
+      <div className="mx-auto max-w-2xl p-3 pb-32">
+        <div className="glass sticky top-0 z-10 -mx-3 mb-3 flex items-center justify-between border-b border-zinc-200 px-3 py-2.5">
+          <div className="min-w-0">
+            <div className="truncate font-bold">Evaluation: {lesson.learner_name}</div>
+            <div className="text-xs text-zinc-500">Score each criterion 1 to 10. Skip what was not covered. 9 or 10 validates it.</div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="text-right text-xs text-zinc-500">
+              This lesson
+              <div className="text-lg font-extrabold tabular-nums text-zinc-900">{live ?? '-'}<span className="text-xs font-medium text-zinc-500">/10</span></div>
+            </div>
+            <Btn variant="ghost" size="sm" onClick={onClose}>Close</Btn>
+          </div>
+        </div>
+        <ErrorMsg>{err}</ErrorMsg>
+        <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-zinc-200">
+          <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-teal-400 transition-all duration-500" style={{ width: `${(vals.length / Math.max(1, qs.length)) * 100}%` }} />
+        </div>
+        <ol className="space-y-3">
+          {qs.map((s: any, i: number) => (
+            <li key={s.code} className={cx('rounded-2xl border bg-white p-4 shadow-[var(--shadow-sm)] transition-colors', s.validated ? 'border-zinc-200 opacity-80' : 'border-zinc-200', !!ans[s.code] && 'border-emerald-300')}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-sm font-bold"><span className="mr-1.5 text-zinc-400">{i + 1}.</span>{s.name}</div>
+                {s.validated ? <Badge t="green">validated</Badge> : s.latest === null ? <Badge t="blue">new</Badge> : s.latest < 7 ? <Badge t="amber">focus</Badge> : null}
+              </div>
+              <div className="mb-3 mt-0.5 text-xs text-zinc-500">{s.question}{s.latest !== null && <span> · last: {s.latest}/10</span>}</div>
+              <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => (
+                  <button
+                    key={n}
+                    aria-pressed={ans[s.code] === n}
+                    aria-label={`${n} out of 10`}
+                    onClick={() => pick(s.code, n)}
+                    className={cx(
+                      'min-h-[44px] rounded-xl border text-base font-extrabold transition-all active:scale-90',
+                      ans[s.code] === n
+                        ? n >= 9 ? 'border-emerald-600 bg-emerald-600 text-white' : n >= 7 ? 'border-lime-600 bg-lime-600 text-white' : n >= 5 ? 'border-amber-500 bg-amber-500 text-white' : 'border-red-600 bg-red-600 text-white'
+                        : 'border-zinc-200 bg-white text-zinc-700 hover:border-brand-300',
+                    )}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ol>
+        <div className="mt-3">
+          <textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Optional note for the learner (or tap Voice)" className="h-20 w-full rounded-xl border border-zinc-300 bg-white p-3 text-sm" />
+        </div>
+        <div className="glass fixed inset-x-0 bottom-0 z-20 border-t border-zinc-200 p-3 pb-[max(env(safe-area-inset-bottom),12px)]">
+          <div className="mx-auto flex max-w-2xl gap-2">
+            <Btn variant="outline" size="lg" onClick={voice}><Mic size={16} className={rec ? 'text-red-500' : ''} />{rec ? 'Listening...' : 'Voice'}</Btn>
+            <Btn size="lg" className="flex-1" disabled={busy || !vals.length} onClick={submit}>{busy ? 'Saving...' : `Save evaluation (${vals.length}/${qs.length})`}</Btn>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
+/** Total score out of 150 plus the "ready for RTO test" button for Car + Licence learners. */
+function ReadyNotice({ pr, learnerId, onSent }: { pr: any; learnerId: number; onSent: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const r = pr.readiness;
+  const send = async () => {
+    setBusy(true);
+    try {
+      await api(`/learners/${learnerId}/test-ready`, { method: 'POST' });
+      toast.success('Admin has been notified', 'They will book the RTO test date');
+      onSent();
+    } catch (x: any) {
+      toast.error(x.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!pr.licenceCourse) return null;
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-[var(--shadow-sm)]">
+      <div className="min-w-0 text-sm">
+        <div className="font-bold">RTO test</div>
+        <div className="text-xs text-zinc-500">Car + Licence learners can be sent for the RTO test at {r.threshold}% ({Math.ceil((r.threshold / 100) * pr.maxPoints)} of {pr.maxPoints} points).</div>
+      </div>
+      <div className="ml-auto text-right">
+        {r.notice?.status === 'pending' ? <Badge t="amber">Admin notified, test date pending</Badge>
+          : r.notice?.status === 'booked' ? <Badge t="green">RTO test booked</Badge>
+          : <Btn size="sm" disabled={busy || r.pct < r.threshold} onClick={send}>Notify admin: ready for RTO test</Btn>}
+      </div>
+    </div>
+  );
+}

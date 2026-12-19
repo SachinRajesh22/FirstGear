@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { MonthPlanner } from './Calendar';
 import { useAuth, useLoad } from '../auth';
 import { Card, Btn, Badge, Stat, Table, Modal, Input, Select, Progress, Empty, ErrorMsg, Spinner } from '../ui';
 
@@ -62,6 +63,7 @@ export default function AutoSchedule() {
   const mode = cfg.data?.mode;
 
   return <div className="space-y-4">
+    <MonthPlanner />
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div>
         <h1 className="text-lg font-semibold">Smart planner</h1>

@@ -99,7 +99,7 @@ CREATE TABLE lessons (
   pickup_address TEXT,
   actual_start TIMESTAMPTZ, actual_end TIMESTAMPTZ,
   distance_km NUMERIC(6,1), smoothness_score INT,
-  summary TEXT, overall_rating NUMERIC(2,1), reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
+  summary TEXT, overall_rating NUMERIC(3,1), reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
   cancelled_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (end_ts > start_ts),
@@ -121,7 +121,7 @@ CREATE TABLE lesson_ratings (
   learner_id INT NOT NULL REFERENCES learners(id),
   skill_code TEXT NOT NULL REFERENCES skills(code),
   rating TEXT NOT NULL CHECK (rating IN ('good','needs_work','not_practised')),   -- derived from score
-  score INT CHECK (score BETWEEN 1 AND 5),                                          -- instructor's 1-5 answer
+  score INT CHECK (score BETWEEN 1 AND 10),                                         -- instructor's 1-10 answer
   
   UNIQUE (lesson_id, skill_code)
 );

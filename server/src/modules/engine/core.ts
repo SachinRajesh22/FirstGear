@@ -16,7 +16,7 @@ export const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}
 
 export interface Lrn {
   id: number; name: string; enrollmentId: number; courseCode: string; vtype: 'car' | 'scooter'; minutes: number; remaining: number;
-  loc: Loc; pickup: string | null; availDays: number[]; availFrom: number; availTo: number;
+  loc: Loc; pickup: string | null; availDays: number[]; availFrom: number; availTo: number; availSlots: number[] | null;
   prefGender: 'F' | 'M' | null; needTrans: string | null; prefInstructor: number | null; primaryInstructor: number | null;
   histInstr: number[]; histVeh: number[]; done: number; usualMin: number | null; prio: PrioResult; due: boolean; dueReason: string;
 }
@@ -63,7 +63,9 @@ export function checkBase(ctx: Ctx, st: State, L: Lrn, start: number, out: Viola
   if (!ctx.open) out.push({ code: 'closed', severity: 'hard', message: 'School is closed on this day' });
   if (start < ctx.openMin || end > ctx.closeMin) out.push({ code: 'window', severity: 'hard', message: `Lessons must fall between ${hm(ctx.openMin)} and ${hm(ctx.closeMin)}` });
   else if (start < ctx.notBefore) out.push({ code: 'past', severity: 'hard', message: 'Start time is in the past' });
-  if (!L.availDays.includes(ctx.dow) || start < L.availFrom || end > L.availTo)
+  if (L.availSlots && !L.availSlots.includes(start))
+    out.push({ code: 'availability', severity: 'override', message: `${L.name} did not select the ${hm(start)} slot on this day` });
+  if (!L.availSlots && (!L.availDays.includes(ctx.dow) || start < L.availFrom || end > L.availTo))
     out.push({ code: 'availability', severity: 'override', message: `${L.name} said they are available ${hm(L.availFrom)}-${hm(L.availTo)} ${L.availDays.includes(ctx.dow) ? '' : '(not on this weekday)'}`.trim() });
   for (const o of st.byL.get(L.id) ?? []) if (o !== ignore && o.start < end && o.end > start)
     out.push({ code: 'learner_overlap', severity: 'hard', message: `${L.name} already has a lesson ${hm(o.start)}-${hm(o.end)}` });

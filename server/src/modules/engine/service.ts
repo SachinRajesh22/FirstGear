@@ -67,6 +67,10 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
     const li = locOf.get(l.learner_id)!;
     fixed.push({ key: `F${l.id}`, learnerId: l.learner_id, name: li?.name ?? `#${l.learner_id}`, instructorId: l.instructor_id, vehicleId: l.vehicle_id, start: Math.round((new Date(l.start_ts).getTime() - dayStart.getTime()) / 60000), end: Math.round((new Date(l.end_ts).getTime() - dayStart.getTime()) / 60000), loc: li?.loc ?? { ...SCHOOL }, fixed: true, lessonId: l.id });
   }
+  // learner calendars: days the learner picked (with the slot start times), looking forward from today
+  const calRows = await q(`SELECT learner_id, day::text AS d, slots FROM learner_availability WHERE day >= $1::date`, [ymdIST(now)]);
+  const hasCal = new Set<number>(calRows.map((r: any) => r.learner_id));
+  const dayCal = new Map<number, string[]>(calRows.filter((r: any) => r.d === date).map((r: any) => [r.learner_id, r.slots]));
   const lrn = new Map<number, Lrn>();
   for (const e of enr) {
     const mine = byLearner.get(e.id) ?? [];
@@ -82,18 +86,29 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
     const minutes = lessonMinutes(e.vehicle_type);   // scheduler.bookLesson uses 45/30 min, so the plan must match
     const hasToday = fixed.some(f => f.learnerId === e.id);
     const near = mine.filter(x => LIVE.includes(x.status)).map(x => ymdIST(new Date(x.start_ts))).filter(d => d !== date && Math.abs(dayDiff(d, date)) < minGap);
-    const urgent = prio.factors.T >= 0.5 || prio.factors.L >= 0.5 || resched > 0;
+    // RTO test rule: 5 lessons must fall in the 14 days before the test date
+    const testOn: string | null = e.stage === 'passed' || e.stage === 'failed' ? null : e.test_date;
+    const prepFrom = testOn ? addDays(testOn, -14) : null;
+    const prepBooked = testOn ? mine.filter(x => LIVE.includes(x.status)).map(x => ymdIST(new Date(x.start_ts))).filter(d => d >= prepFrom! && d < testOn).length : 0;
+    const inPrep = !!testOn && date >= prepFrom! && date < testOn;
+    const rtoReserved = !!testOn && date < prepFrom! && remaining <= Math.max(0, 5 - prepBooked);
+    const prepUrgent = inPrep && prepBooked < 5;
+    const urgent = prio.factors.T >= 0.5 || prio.factors.L >= 0.5 || resched > 0 || prepUrgent;
     let due = true, dueReason = 'needs a lesson';
     if (remaining <= 0) { due = false; dueReason = 'course complete (no lessons left)'; }
     else if (hasToday) { due = false; dueReason = 'already booked this day'; }
-    else if (!availDays.includes(dow)) { due = false; dueReason = 'not available on this weekday'; }
+    else if (hasCal.has(e.id) && !dayCal.has(e.id)) { due = false; dueReason = 'did not pick this day on their calendar'; }
+    else if (!hasCal.has(e.id) && !availDays.includes(dow)) { due = false; dueReason = 'not available on this weekday'; }
+    else if (rtoReserved) { due = false; dueReason = 'last 5 lessons are kept for the 14 days before the RTO test'; }
     else if (near.length && !urgent) { due = false; dueReason = `had/has a lesson on ${near[0]} (cadence: one every ${minGap} days)`; }
     else if (resched > 0) dueReason = 'lesson was displaced by the school';
+    else if (prepUrgent) dueReason = `RTO test on ${testOn}: ${prepBooked} of 5 pre-test lessons booked`;
     else if (urgent) dueReason = 'urgent (test or licence deadline)';
     const usualList = done.slice(0, 5).map(x => istMinutes(new Date(x.start_ts)));
     lrn.set(e.id, {
       id: e.id, name: e.name, enrollmentId: e.enrollment_id, courseCode: e.course_code, vtype: e.vehicle_type, minutes, remaining,
       loc: locOf.get(e.id)!.loc, pickup: e.pickup_address, availDays, availFrom: toMin(av.from ?? '06:00'), availTo: toMin(av.to ?? '20:00'),
+      availSlots: dayCal.has(e.id) ? dayCal.get(e.id)!.map(toMin) : null,
       prefGender: e.pg ?? null, needTrans: e.ctrans ?? e.ptrans ?? null, prefInstructor: e.pinst ?? null, primaryInstructor: e.primary_instructor_id ?? null,
       histInstr: done.slice(0, 4).map(x => x.instructor_id), histVeh: vUse.get(e.id) ?? [], done: done.length,
       usualMin: usualList.length ? Math.round(usualList.reduce((a, b) => a + b, 0) / usualList.length) : null, prio, due, dueReason,

@@ -63,7 +63,7 @@ export default function Whatsapp() {
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3">
       <h1 className="mr-auto text-lg font-semibold">Messages</h1>
-      <span className="text-xs text-zinc-500">Demo mode: messages are simulated</span>
+      <span className="text-xs text-zinc-500">Test mode: no WhatsApp provider connected, messages are simulated</span>
       <div className="flex border border-zinc-300">{([['slots', 'Vacant slots'], ['waitlist', 'Waitlist'], ['stats', 'Stats']] as [Tab, string][]).map(([k, l]) =>
         <button key={k} onClick={() => setTab(tab === k ? null : k)} className={cx('px-3 py-1.5 text-sm font-medium', tab === k ? 'bg-zinc-900 text-white' : 'bg-white hover:bg-zinc-100')}>{l}</button>)}</div>
     </div>
@@ -113,7 +113,7 @@ function Chats({ inbox, sel, setSel, search, setSearch, tick, bump }: any) {
             <button className="ml-auto text-red-700 hover:underline" onClick={async () => { await api(`/comms/requests/${r.id}/cancel`, { method: 'POST' }); bump(); }}>withdraw</button></div>)}</div>}
         <div className="border-t border-zinc-200 p-2">
           <div className="mb-1.5 flex flex-wrap items-center gap-1">
-            <div className="mr-1 flex border border-zinc-300 text-[11px]">{[[false, 'Send as school'], [true, 'Reply as student (demo)']].map(([v, l]: any) => <button key={l} onClick={() => setAsStudent(v)} className={cx('px-2 py-0.5', asStudent === v ? 'bg-emerald-700 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-100')}>{l}</button>)}</div>
+            <div className="mr-1 flex border border-zinc-300 text-[11px]">{[[false, 'Send as school'], [true, 'Reply as learner (test)']].map(([v, l]: any) => <button key={l} onClick={() => setAsStudent(v)} className={cx('px-2 py-0.5', asStudent === v ? 'bg-emerald-700 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-100')}>{l}</button>)}</div>
             {(asStudent ? ['YES', 'no', 'can I come at 5pm?', 'tomorrow'] : QUICK.slice(0, 2)).map(q => <button key={q} onClick={() => asStudent ? setText(q) : setText(q)} className="border border-zinc-200 bg-white px-1.5 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-100">{q.length > 34 ? q.slice(0, 34) + '...' : q}</button>)}</div>
           <div className="flex gap-2"><input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} placeholder={asStudent ? 'Type as the student (e.g. YES)' : 'Type a message'} className="w-full border border-zinc-300 px-2.5 py-1.5 text-sm" /><Btn onClick={send} disabled={!text.trim()}>Send</Btn></div>
           <ErrorMsg>{err}</ErrorMsg></div>
