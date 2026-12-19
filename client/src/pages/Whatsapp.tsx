@@ -48,7 +48,7 @@ function Thread({ messages, mineDir }: { messages: any[]; mineDir: 'in' | 'out' 
 }
 
 export default function Whatsapp() {
-  const [tab, setTab] = useState<Tab>('chats');
+  const [tab, setTab] = useState<Tab | null>(null);
   const [tick, setTick] = useState(0);
   const [sel, setSel] = useState<number | null>(null);
   const [search, setSearch] = useState('');
@@ -57,26 +57,23 @@ export default function Whatsapp() {
 
   const inbox = useLoad<any[]>(() => api('/comms/inbox' + (search ? '?q=' + encodeURIComponent(search) : '')), [tick, search]);
   const sel0 = sel ?? inbox.data?.[0]?.learner_id ?? null;
-  const open = (id: number) => { setSel(id); setTab('chats'); };
-  const unread = (inbox.data ?? []).reduce((s, c) => s + c.unread, 0);
+  const open = (id: number) => { setSel(id); setTab(null); };
   const bump = () => setTick(t => t + 1);
 
   return <div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3">
-      <h1 className="mr-auto text-lg font-semibold">WhatsApp and slot recovery</h1>
-      <Badge t="gray">Simulator mode: no real messages are sent</Badge>
-      <div className="flex border border-zinc-300">{([['chats', `Conversations${unread ? ` (${unread})` : ''}`], ['slots', 'Vacant slots'], ['waitlist', 'Waitlist'], ['stats', 'Stats']] as [Tab, string][]).map(([k, l]) =>
-        <button key={k} onClick={() => setTab(k)} className={cx('px-3 py-1.5 text-sm font-medium', tab === k ? 'bg-zinc-900 text-white' : 'bg-white hover:bg-zinc-100')}>{l}</button>)}</div>
+      <h1 className="mr-auto text-lg font-semibold">Messages</h1>
+      <span className="text-xs text-zinc-500">Demo mode: messages are simulated</span>
+      <div className="flex border border-zinc-300">{([['slots', 'Vacant slots'], ['waitlist', 'Waitlist'], ['stats', 'Stats']] as [Tab, string][]).map(([k, l]) =>
+        <button key={k} onClick={() => setTab(tab === k ? null : k)} className={cx('px-3 py-1.5 text-sm font-medium', tab === k ? 'bg-zinc-900 text-white' : 'bg-white hover:bg-zinc-100')}>{l}</button>)}</div>
     </div>
-    <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <div className="min-w-0">
-        {tab === 'chats' && <Chats inbox={inbox} sel={sel0} setSel={setSel} search={search} setSearch={setSearch} tick={tick} bump={bump} />}
-        {tab === 'slots' && <Slots tick={tick} bump={bump} open={open} />}
-        {tab === 'waitlist' && <Waitlist tick={tick} bump={bump} open={open} />}
-        {tab === 'stats' && <Stats tick={tick} />}
-      </div>
-      <Phone learnerId={sel0} tick={tick} bump={bump} />
-    </div>
+    {tab && <div className="border border-zinc-200 bg-white p-3">
+      <div className="mb-2 flex items-center"><span className="text-xs text-zinc-500">{tab === 'slots' ? 'Cancelled lessons are offered to waiting learners automatically' : tab === 'waitlist' ? 'Learners who want an earlier slot' : 'Message activity'}</span><button className="ml-auto text-xs text-zinc-500 hover:underline" onClick={() => setTab(null)}>Close</button></div>
+      {tab === 'slots' && <Slots tick={tick} bump={bump} open={open} />}
+      {tab === 'waitlist' && <Waitlist tick={tick} bump={bump} open={open} />}
+      {tab === 'stats' && <Stats tick={tick} />}
+    </div>}
+    <Chats inbox={inbox} sel={sel0} setSel={setSel} search={search} setSearch={setSearch} tick={tick} bump={bump} />
   </div>;
 }
 
@@ -85,8 +82,8 @@ const QUICK = ['Please keep your learner licence handy.', 'Your instructor will 
 
 function Chats({ inbox, sel, setSel, search, setSearch, tick, bump }: any) {
   const th = useLoad<any>(() => (sel ? api('/comms/thread/' + sel) : Promise.resolve(null)), [sel, tick]);
-  const [text, setText] = useState(''); const [err, setErr] = useState(''); const [propose, setPropose] = useState(false);
-  const send = async () => { if (!text.trim() || !sel) return; setErr(''); try { await api('/comms/send', { method: 'POST', body: { learner_id: sel, text } }); setText(''); bump(); } catch (e: any) { setErr(e.message); } };
+  const [text, setText] = useState(''); const [err, setErr] = useState(''); const [propose, setPropose] = useState(false); const [asStudent, setAsStudent] = useState(false);
+  const send = async () => { if (!text.trim() || !sel) return; setErr(''); try { if (asStudent) await api('/comms/simulate-reply', { method: 'POST', body: { learner_id: sel, text } }); else await api('/comms/send', { method: 'POST', body: { learner_id: sel, text } }); setText(''); bump(); th.reload(); } catch (e: any) { setErr(e.message); } };
   const d = th.data;
   return <div className="grid h-[calc(100vh-170px)] min-h-[520px] gap-3 md:grid-cols-[250px_minmax(0,1fr)]">
     <Card className="flex min-h-0 flex-col" title="Conversations">
@@ -115,8 +112,10 @@ function Chats({ inbox, sel, setSel, search, setSearch, tick, bump }: any) {
             <Badge t={reqTone[r.status]}>{r.status}</Badge><span>{dIST(r.start_ts)} {tIST(r.start_ts)}-{tIST(r.end_ts)} with {r.instructor_name}</span><span className="text-zinc-500">reply by <Countdown to={r.deadline} /></span>
             <button className="ml-auto text-red-700 hover:underline" onClick={async () => { await api(`/comms/requests/${r.id}/cancel`, { method: 'POST' }); bump(); }}>withdraw</button></div>)}</div>}
         <div className="border-t border-zinc-200 p-2">
-          <div className="mb-1.5 flex flex-wrap gap-1">{QUICK.map(q => <button key={q} onClick={() => setText(q)} className="border border-zinc-200 bg-white px-1.5 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-100">{q.length > 34 ? q.slice(0, 34) + '...' : q}</button>)}</div>
-          <div className="flex gap-2"><input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} placeholder="Type a message to the learner" className="w-full border border-zinc-300 px-2.5 py-1.5 text-sm" /><Btn onClick={send} disabled={!text.trim()}>Send</Btn></div>
+          <div className="mb-1.5 flex flex-wrap items-center gap-1">
+            <div className="mr-1 flex border border-zinc-300 text-[11px]">{[[false, 'Send as school'], [true, 'Reply as student (demo)']].map(([v, l]: any) => <button key={l} onClick={() => setAsStudent(v)} className={cx('px-2 py-0.5', asStudent === v ? 'bg-emerald-700 text-white' : 'bg-white text-zinc-600 hover:bg-zinc-100')}>{l}</button>)}</div>
+            {(asStudent ? ['YES', 'no', 'can I come at 5pm?', 'tomorrow'] : QUICK.slice(0, 2)).map(q => <button key={q} onClick={() => asStudent ? setText(q) : setText(q)} className="border border-zinc-200 bg-white px-1.5 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-100">{q.length > 34 ? q.slice(0, 34) + '...' : q}</button>)}</div>
+          <div className="flex gap-2"><input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} placeholder={asStudent ? 'Type as the student (e.g. YES)' : 'Type a message'} className="w-full border border-zinc-300 px-2.5 py-1.5 text-sm" /><Btn onClick={send} disabled={!text.trim()}>Send</Btn></div>
           <ErrorMsg>{err}</ErrorMsg></div>
       </div>}
     </Card>

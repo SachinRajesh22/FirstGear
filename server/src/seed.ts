@@ -10,7 +10,7 @@ await pool.query(fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8
 const hash = bcrypt.hashSync('demo1234', 8);
 const today = ymdIST(new Date());
 const dow = new Date(today + 'T00:00:00Z').getUTCDay();             // 0 Sun
-const monday = addDays(today, ((8 - dow) % 7) || 7);                  // next Monday (demo "7 AM rush")
+const monday = addDays(today, new Date(addDays(today, 1) + 'T12:00:00').getDay() === 0 ? 2 : 1);                                       // DEMO DAY = tomorrow (busy morning, one instructor sick)
 
 const user = async (role: string, name: string, email: string, phone = '') =>
   (await pool.query('INSERT INTO users(role,name,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id', [role, name, email, phone, hash])).rows[0].id as number;
@@ -26,8 +26,9 @@ for (const c of [
   await pool.query('INSERT INTO courses(code,name,price,lessons,lesson_minutes,vehicle_type,includes_licence_help,per_lesson,extra_lesson_price) VALUES($1,$2,$3,$4,$5,$6,$7,$8,450)', c);
 
 // Instructors: 10, three women, 6 morning / 4 evening
-const instNames: [string, 'F' | 'M', 'morning' | 'evening'][] = [['Ramesh Patil', 'M', 'morning'], ['Meera Joshi', 'F', 'morning'], ['Sanjay More', 'M', 'morning'], ['Kavita Pawar', 'F', 'morning'], ['Amit Shinde', 'M', 'morning'], ['Vikram Jadhav', 'M', 'morning'],
+const ALL_INSTRUCTORS: [string, 'F' | 'M', 'morning' | 'evening'][] = [['Ramesh Patil', 'M', 'morning'], ['Meera Joshi', 'F', 'morning'], ['Sanjay More', 'M', 'morning'], ['Kavita Pawar', 'F', 'morning'], ['Amit Shinde', 'M', 'morning'], ['Vikram Jadhav', 'M', 'morning'],
   ['Sunita Kale', 'F', 'evening'], ['Rahul Gaikwad', 'M', 'evening'], ['Nitin Bhosale', 'M', 'evening'], ['Dinesh Chavan', 'M', 'evening']];
+const instNames = [0, 1, 2, 6, 7].map(i => ALL_INSTRUCTORS[i]);   // demo: 5 instructors (Ramesh, Meera, Sanjay, Sunita, Rahul)
 const instIds: number[] = [];
 for (let i = 0; i < instNames.length; i++) {
   const [n, g, s] = instNames[i];
@@ -39,12 +40,12 @@ await pool.query('INSERT INTO leave(instructor_id,from_date,to_date,reason) VALU
 
 // Vehicles: 12 cars + 6 scooters
 const carIds: number[] = [], scIds: number[] = [];
-for (let i = 1; i <= 18; i++) {
-  const car = i <= 12;
-  const ins = addDays(today, i === 14 ? 6 : ri(40, 300)), svc = addDays(today, i === 5 ? 3 : ri(5, 80));
-  const st = i === 9 ? 'in_service' : 'available';
+for (let i = 1; i <= 9; i++) {
+  const car = i <= 6;
+  const ins = addDays(today, i === 8 ? 6 : ri(40, 300)), svc = addDays(today, i === 4 ? 3 : ri(5, 80));
+  const st = i === 5 ? 'in_service' : 'available';
   const id = (await pool.query(`INSERT INTO vehicles(label,reg_no,type,status,insurance_expiry,puc_expiry,next_service_on,odometer_km,service_every_km,last_service_km)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [car ? `Car ${i}` : `Scooter ${i - 12}`, `MH12-${car ? 'CA' : 'SC'}-${1000 + i * 37}`, car ? 'car' : 'scooter', st, ins, addDays(today, ri(20, 200)), svc, ri(8000, 40000), car ? 5000 : 3000, 0])).rows[0].id;
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [car ? `Car ${i}` : `Scooter ${i - 6}`, `MH12-${car ? 'CA' : 'SC'}-${1000 + i * 37}`, car ? 'car' : 'scooter', st, ins, addDays(today, ri(20, 200)), svc, ri(8000, 40000), car ? 5000 : 3000, 0])).rows[0].id;
   (car ? carIds : scIds).push(id);
 }
 
@@ -79,7 +80,7 @@ for (const s of SK) await pool.query('INSERT INTO skills(code,name,vehicle_type,
 const first = ['Aarav', 'Vivaan', 'Aditya', 'Ishaan', 'Rohan', 'Kabir', 'Arjun', 'Sai', 'Om', 'Yash', 'Priya', 'Ananya', 'Diya', 'Isha', 'Neha', 'Sneha', 'Riya', 'Kavya', 'Pooja', 'Tanvi', 'Siddharth', 'Rahul', 'Mihir', 'Pranav', 'Shruti', 'Aditi', 'Nikhil', 'Varun', 'Manasi', 'Gauri'];
 const last = ['Kulkarni', 'Deshpande', 'Patil', 'Joshi', 'Sharma', 'Iyer', 'Kamble', 'Naik', 'Gupta', 'Mehta', 'Rane', 'Bhide', 'Apte', 'Phadke', 'Khan', 'Singh', 'Pawar', 'More', 'Shinde', 'Thakur'];
 const areas = ['Kothrud', 'Baner', 'Aundh', 'Viman Nagar', 'Hadapsar', 'Wakad', 'Karve Nagar', 'Shivajinagar', 'Pimple Saurabh', 'Kharadi'];
-const N = 120;
+const N = 24;
 type L = { id: number; vt: 'car' | 'scooter'; code: string; enr: number; total: number; done: number; created: string; pref: string | null };
 const learners: L[] = [];
 for (let i = 0; i < N; i++) {
@@ -98,7 +99,7 @@ for (let i = 0; i < N; i++) {
   if (i === 1) { /* demo parent links to learner 2 */ }
   const course = (await pool.query('SELECT * FROM courses WHERE code=$1', [code])).rows[0];
   const total = code === 'RF' ? ri(1, 4) : course.lessons;
-  const created = addDays(today, -ri(1, 60));
+  const created = addDays(today, -ri(2, 26));
   const fee = code === 'RF' ? 700 * total : Number(course.price);
   const prim = pick(instIds);
   const enr = (await pool.query('INSERT INTO enrollments(learner_id,course_code,fee,lessons_total,primary_instructor_id,created_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id', [lid, code, fee, total, prim, istDate(created, '10:00')])).rows[0].id;
@@ -115,7 +116,7 @@ for (let i = 0; i < N; i++) {
   await pool.query('INSERT INTO leads(name,phone,source,vehicle_interest,has_learner_licence,status,learner_id,created_at,follow_up_on) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)', [nm, phone, pick(['call', 'walk-in', 'whatsapp', 'web']), vt, hasLL, 'converted', lid, istDate(addDays(created, -ri(1, 5)), '12:00'), null]);
 }
 // unconverted leads
-for (let i = 0; i < 70; i++) await pool.query('INSERT INTO leads(name,phone,source,vehicle_interest,status,created_at,follow_up_on,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+for (let i = 0; i < 10; i++) await pool.query('INSERT INTO leads(name,phone,source,vehicle_interest,status,created_at,follow_up_on,notes) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
   [`${pick(first)} ${pick(last)}`, `99${ri(10000000, 99999999)}`, pick(['call', 'walk-in', 'whatsapp', 'web']), pick(['car', 'scooter']), pick(['new', 'new', 'contacted', 'trial_booked', 'lost']), istDate(addDays(today, -ri(0, 40)), '15:00'), addDays(today, ri(-2, 5)), 'Asked about fees']);
 
 // ---------- in-memory allocator for lessons ----------
@@ -128,7 +129,7 @@ const lessonRows: any[] = [];
 function place(L: L, ymd: string, startMin: number, status: string, instId?: number) {
   const mins = lessonMinutes(L.vt), hm = `${String(Math.floor(startMin / 60)).padStart(2, '0')}:${String(startMin % 60).padStart(2, '0')}`;
   const s = istDate(ymd, hm), e = new Date(s.getTime() + mins * 60e3);
-  const pool_ = L.vt === 'car' ? carIds.filter(c => c !== carIds[8]) : scIds;
+  const pool_ = L.vt === 'car' ? carIds.filter(c => c !== carIds[4]) : scIds;
   const iList = (instId ? [instId] : instIds.slice().sort(() => rnd() - 0.5)).filter(i => !(ymd === monday && i === instIds[2]));
   for (const i of iList) {
     const [a, b] = SHIFTS[shiftOf.get(i)!]; if (startMin < a * 60 || startMin + mins > b * 60) continue;
@@ -150,7 +151,7 @@ for (const L of learners) {
 // Monday 7 AM rush: 15 scheduled lessons 6:00-8:30; plus other upcoming
 const upcoming = learners.filter(l => l.code !== 'RF' && l.done < l.total);
 let rush = 0; const used = new Set<number>();
-for (const L of upcoming) { if (rush >= 15) break; if (used.has(L.id)) continue; if (place(L, monday, 6 * 60 + 15 * ri(0, 9), 'scheduled')) { rush++; used.add(L.id); } }
+for (const L of upcoming) { if (rush >= 6) break; if (used.has(L.id)) continue; if (place(L, monday, 6 * 60 + 15 * ri(0, 6), 'scheduled')) { rush++; used.add(L.id); } }
 for (const d of [addDays(today, 1), addDays(monday, 1), addDays(monday, 2), addDays(monday, 3)])
   for (const L of upcoming.slice(0, 40)) if (rnd() < 0.35) for (let t = 0; t < 30; t++) if (place(L, d, 6 * 60 + 15 * ri(0, 52), 'scheduled')) break;
 
@@ -191,20 +192,23 @@ for (let i = 0; i < Cars.length; i++) {
 }
 // Costs, breakdowns, fines
 const allV = [...carIds, ...scIds];
-for (const v of allV) for (let k = 0; k < 6; k++) await pool.query("INSERT INTO vehicle_costs(vehicle_id,kind,amount,on_date) VALUES($1,'fuel',$2,$3)", [v, ri(900, 2200), addDays(today, -ri(0, 45))]);
+for (const v of allV) for (let k = 0; k < 3; k++) await pool.query("INSERT INTO vehicle_costs(vehicle_id,kind,amount,on_date) VALUES($1,'fuel',$2,$3)", [v, ri(900, 2200), addDays(today, -ri(0, 45))]);
 for (const v of allV) if (rnd() < 0.6) await pool.query("INSERT INTO vehicle_costs(vehicle_id,kind,amount,on_date,note) VALUES($1,'service',$2,$3,'Routine service')", [v, ri(1800, 5500), addDays(today, -ri(5, 50))]);
-for (let k = 0; k < 4; k++) { await pool.query("INSERT INTO breakdowns(vehicle_id,reported_at,description,resolved_at,cost) VALUES($1,$2,'Starter motor failure',$3,$4)", [carIds[2], istDate(addDays(today, -ri(3, 50)), '06:30'), istDate(addDays(today, -ri(1, 2)), '16:00'), ri(1200, 4200)]); }
-await pool.query("INSERT INTO breakdowns(vehicle_id,reported_at,description,resolved_at,cost) VALUES($1,$2,'Battery dead',$3,1800)", [carIds[6], istDate(addDays(today, -20), '06:15'), istDate(addDays(today, -19), '12:00')]);
+for (let k = 0; k < 3; k++) { await pool.query("INSERT INTO breakdowns(vehicle_id,reported_at,description,resolved_at,cost) VALUES($1,$2,'Starter motor failure',$3,$4)", [carIds[2], istDate(addDays(today, -ri(3, 25)), '06:30'), istDate(addDays(today, -ri(1, 2)), '16:00'), ri(1200, 4200)]); }
+await pool.query("INSERT INTO breakdowns(vehicle_id,reported_at,description,resolved_at,cost) VALUES($1,$2,'Battery dead',$3,1800)", [carIds[1], istDate(addDays(today, -20), '06:15'), istDate(addDays(today, -19), '12:00')]);
 const done1 = lessonRows.map((r, i) => ({ r, id: lessonIds[i] })).find(x => x.r[6] === 'completed');
 if (done1) await pool.query("INSERT INTO fines(vehicle_id,offence_at,amount,description,lesson_id,instructor_id,learner_id) VALUES($1,$2,1000,'Red light violation',$3,$4,$5)", [done1.r[3], new Date(+done1.r[4] + 600e3), done1.id, done1.r[2], done1.r[1]]);
-for (const L of learners.slice(0, 40)) await pool.query('INSERT INTO mock_tests(learner_id,score,total) VALUES($1,$2,20)', [L.id, ri(9, 20)]);
-for (const L of learners.slice(0, 25)) await pool.query('INSERT INTO reviews(learner_id,stars,comment) VALUES($1,$2,$3)', [L.id, ri(3, 5), pick(['Patient instructor', 'Great pick-up service', 'Helped me get over my fear', 'Good course'])]);
+for (const L of learners.slice(0, 14)) await pool.query('INSERT INTO mock_tests(learner_id,score,total) VALUES($1,$2,20)', [L.id, ri(9, 20)]);
+for (const L of learners.slice(0, 8)) await pool.query('INSERT INTO reviews(learner_id,stars,comment) VALUES($1,$2,$3)', [L.id, ri(3, 5), pick(['Patient instructor', 'Great pick-up service', 'Helped me get over my fear', 'Good course'])]);
 // ---- blueprint fields: coordinates, transmission, qualifications, availability ----
 await pool.query(`UPDATE learners SET lat=NULL`);
 for (const L of (await pool.query('SELECT id, pickup_address FROM learners')).rows) { const nm = Object.keys(AREAS).find(a => (L.pickup_address ?? '').includes(a)) ?? 'Kothrud'; const c = AREAS[nm]; await pool.query('UPDATE learners SET lat=$2, lng=$3 WHERE id=$1', [L.id, c.lat + (rnd() - 0.5) * 0.012, c.lng + (rnd() - 0.5) * 0.012]); }
 await pool.query('UPDATE vehicles SET lat=$1, lng=$2', [SCHOOL.lat, SCHOOL.lng]);
-await pool.query(`UPDATE vehicles SET transmission='automatic' WHERE label IN ('Car 3','Car 8','Car 11')`);
+await pool.query(`UPDATE vehicles SET transmission='automatic' WHERE label IN ('Car 3','Car 6')`);
 await pool.query(`UPDATE learners SET availability = jsonb_build_object('days', '[1,2,3,4,5,6,0]'::jsonb, 'from', (ARRAY['06:00','06:00','07:00','16:00'])[1 + (id % 4)], 'to', (ARRAY['20:00','12:00','20:00','20:00'])[1 + (id % 4)])`);
+
+// ---- demo cast: clear story for each login ----
+await (await import('./demo-cast.js')).default(pool, monday);
 
 // ---- feature modules: schema then seed ----
 for (const m of modules) {
@@ -214,6 +218,8 @@ for (const m of modules) {
 const { rows: [cnt] } = await pool.query("SELECT (SELECT count(*) FROM learners) l,(SELECT count(*) FROM lessons) ls,(SELECT count(*) FROM lessons WHERE status='scheduled') sched");
 console.log('seeded', cnt, 'monday rush booked:', rush, 'monday =', monday, 'sick instructor today id', sickId);
 await pool.end();
+
+
 
 
 
