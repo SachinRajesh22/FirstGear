@@ -17,3 +17,9 @@ Stack: React + Vite + Tailwind, Node + Express + TypeScript, PostgreSQL.
 - `client/src/pages/Whatsapp.tsx`: WhatsApp and slot recovery screen.
 - `server/src/progress.ts`: 1-5 progress rating used by the API.
 
+
+## Part 3: Finance and Operations
+- `server/src/modules/finance/`: cost model, break-even, 7-day demand forecast, demand-based fleet plan (low days are never cancelled on revenue alone).
+- `server/src/modules/ops/`: admin settings, total vs available resources, partial rescheduling for traffic, breakdowns and absences, KPIs, conflict checks.
+- `client/src/pages/Finance.tsx`, `Operations.tsx`: finance cockpit and operations control room.
+
