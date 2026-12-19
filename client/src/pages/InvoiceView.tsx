@@ -1,0 +1,15 @@
+import { useParams, useNavigate } from 'react-router-dom'; import { api, dIST, fmtINR } from '../api'; import { useLoad } from '../auth'; import { Btn, Badge, Spinner, ErrorMsg, statusTone } from '../ui';
+export default function InvoiceView() {
+  const { id } = useParams(); const nav = useNavigate(); const { data: i, err } = useLoad(() => api('/invoices/' + id), [id]);
+  if (err) return <ErrorMsg>{err}</ErrorMsg>; if (!i) return <Spinner />;
+  const school = i.lines.filter((l: any) => l.kind === 'school'), govt = i.lines.filter((l: any) => l.kind === 'govt');
+  return <div className="mx-auto max-w-2xl space-y-3 p-3"><div className="no-print flex gap-2"><Btn variant="outline" size="sm" onClick={() => nav(-1)}>Back</Btn><Btn size="sm" onClick={() => print()}>Print</Btn></div>
+    <div className="border border-zinc-300 bg-white p-6 text-sm"><div className="flex justify-between"><div><div className="text-lg font-bold">FirstGear Driving School</div><div className="text-xs text-zinc-500">Pune · GSTIN 27ABCDE1234F1Z5 (sample)</div></div><div className="text-right"><div className="font-semibold">Tax invoice {i.number}</div><div>{dIST(i.issued_on)}</div><Badge t={statusTone(i.status)}>{i.status.replace('_', ' ')}</Badge></div></div>
+      <div className="mt-4"><div className="text-xs uppercase text-zinc-500">Billed to</div><div className="font-medium">{i.learner_name}</div><div>{i.phone}</div></div>
+      <table className="mt-4 w-full"><thead><tr className="border-b text-left text-xs uppercase text-zinc-500"><th className="py-1">Description</th><th className="text-right">GST</th><th className="text-right">Amount</th></tr></thead><tbody>
+        <tr><td colSpan={3} className="pt-2 text-xs font-semibold uppercase text-zinc-500">School services (GST applies)</td></tr>{school.map((l: any, k: number) => <tr key={k}><td className="py-1">{l.desc}</td><td className="text-right">{l.gst_rate}%</td><td className="text-right">{fmtINR(l.amount)}</td></tr>)}
+        <tr><td className="py-1 text-zinc-600">GST @18% (included in course price)</td><td /><td className="text-right">{Number(i.gst_total).toFixed(2)}</td></tr>
+        {govt.length > 0 && <><tr><td colSpan={3} className="pt-3 text-xs font-semibold uppercase text-zinc-500">Government fees (paid on your behalf, no GST)</td></tr>{govt.map((l: any, k: number) => <tr key={k}><td className="py-1">{l.desc}</td><td className="text-right">0%</td><td className="text-right">{fmtINR(l.amount)}</td></tr>)}</>}</tbody></table>
+      <div className="mt-3 space-y-0.5 border-t pt-2 text-right"><div>School fee incl. GST: {fmtINR(Number(i.school_total) + Number(i.gst_total))}</div><div>Government fees: {fmtINR(i.govt_total)}</div><div className="text-base font-bold">Total {fmtINR(i.grand_total)}</div><div>Paid {fmtINR(i.paid)} · Balance <b>{fmtINR(Number(i.grand_total) - i.paid)}</b></div></div>
+      {i.payments.length > 0 && <div className="mt-3 border-t pt-2 text-xs text-zinc-600">{i.payments.map((p: any) => <div key={p.id}>{dIST(p.paid_at)}: {fmtINR(p.amount)} by {p.mode}</div>)}</div>}</div></div>;
+}

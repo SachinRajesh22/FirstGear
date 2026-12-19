@@ -1,0 +1,33 @@
+import { useEffect, useState } from 'react'; import { Target, TrendingDown, TrendingUp, Minus } from 'lucide-react';
+import { cx, Badge } from './ui'; import { dIST } from './api'; import { ProgressRing, CountUp } from './fx';
+export const tone = (s: number | null) => s === null ? 'bg-zinc-200 text-zinc-500' : s >= 4.3 ? 'bg-emerald-600 text-white' : s >= 3.5 ? 'bg-lime-600 text-white' : s >= 2.5 ? 'bg-amber-500 text-white' : 'bg-red-600 text-white';
+const ringCol = (s: number | null): [string, string] => s === null ? ['#a1a8c4', '#c5cade'] : s >= 4.3 ? ['#10b981', '#14b8a6'] : s >= 3.5 ? ['#84cc16', '#22c55e'] : s >= 2.5 ? ['#f59e0b', '#fb923c'] : ['#ef4444', '#f43f5e'];
+export const RatingPill = ({ v, big }: { v: number | null; big?: boolean }) => <span className={cx('inline-flex items-baseline gap-0.5 rounded-full px-2.5 font-bold tabular-nums shadow-sm', big ? 'py-1 text-3xl' : 'py-0.5 text-sm', tone(v))}>{v === null ? '-' : v.toFixed(1)}<span className={big ? 'text-base opacity-80' : 'text-[10px] opacity-80'}>/5</span></span>;
+export const Stars = ({ v }: { v: number | null }) => <span className="tracking-widest" title={v === null ? 'Not rated' : `${v}/5`}>{[1, 2, 3, 4, 5].map(i => <span key={i} className={v !== null && v >= i - 0.25 ? 'text-amber-400 drop-shadow-[0_0_4px_rgba(251,191,36,.5)]' : 'text-zinc-300'}>★</span>)}</span>;
+/** Circular 1-5 rating. */
+export const RatingRing = ({ v, size = 96 }: { v: number | null; size?: number }) => { const [a, b] = ringCol(v); return <ProgressRing value={v ?? 0} max={5} size={size} stroke={size > 70 ? 9 : 6} color={a} color2={b} label={v === null ? 'Not rated' : `${v} out of 5`}>
+  <span className="font-extrabold tabular-nums" style={{ fontSize: size * 0.3 }}>{v === null ? '-' : <CountUp value={v} decimals={1} />}</span><span className="text-zinc-500" style={{ fontSize: Math.max(9, size * 0.12) }}>out of 5</span></ProgressRing>; };
+const stageName = ['', 'Pre-drive checks', 'Vehicle control', 'On the road', 'Advanced'];
+const barBg = (s: number | null) => s === null ? 'bg-zinc-200' : s >= 4.3 ? 'bg-gradient-to-r from-emerald-500 to-teal-400' : s >= 3.5 ? 'bg-gradient-to-r from-lime-500 to-green-400' : s >= 2.5 ? 'bg-gradient-to-r from-amber-500 to-orange-400' : 'bg-gradient-to-r from-red-500 to-rose-400';
+function Bar({ score }: { score: number | null }) { const [on, set] = useState(false); useEffect(() => { const id = requestAnimationFrame(() => set(true)); return () => cancelAnimationFrame(id); }, []); return <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-100"><div className={cx('h-2 rounded-full transition-[width] duration-1000 ease-out', barBg(score))} style={{ width: on ? `${((score ?? 0) / 5) * 100}%` : '0%' }} /></div>; }
+
+/** Overall 1-5 rating, trend, what to practise next, and every skill's score. */
+export function ProgressView({ pr, compact }: { pr: any; compact?: boolean }) {
+  if (!pr || !pr.skills?.length) return <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/60 p-5 text-center text-sm text-zinc-500">No progress recorded yet. The first evaluation will start the rating.</div>;
+  const max = 5; const stages = [1, 2, 3, 4].filter(s => pr.skills.some((k: any) => k.stage === s)); const up = pr.trendDelta > 0, down = pr.trendDelta < 0;
+  return <div className="space-y-3">
+    <div className="rise flex flex-wrap items-center gap-5 overflow-hidden rounded-xl border border-zinc-200 bg-gradient-to-br from-white to-brand-50/60 p-4 shadow-[var(--shadow-sm)]">
+      <RatingRing v={pr.overall} />
+      <div><div className="text-[11px] font-bold uppercase tracking-[0.08em] text-zinc-500">Overall rating</div><div className="mt-0.5 text-lg font-extrabold">{pr.overallLabel}</div><Stars v={pr.overall} />
+        {pr.history.length > 1 && <div className={cx('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold', up ? 'bg-emerald-50 text-emerald-700' : down ? 'bg-red-50 text-red-700' : 'bg-zinc-100 text-zinc-600')}>{up ? <TrendingUp size={13} /> : down ? <TrendingDown size={13} /> : <Minus size={13} />}{up ? 'Improving' : down ? 'Slipping' : 'Steady'} ({up ? '+' : ''}{pr.trendDelta})</div>}</div>
+      <div className="text-sm text-zinc-600"><div><b className="text-zinc-900">{pr.completed}</b> of {pr.total} lessons done</div><div><b className="text-zinc-900">{pr.coverage}%</b> of syllabus assessed</div></div>
+      {pr.history.length > 0 && <div className="ml-auto"><div className="mb-1 text-[11px] font-bold uppercase tracking-[0.08em] text-zinc-500">Last {pr.history.length} lessons</div><div className="flex h-14 items-end gap-1">{pr.history.map((h: any, i: number) => <div key={h.id} title={`${dIST(h.start_ts)}: ${h.overall}/5`} className={cx('grow-y w-3.5 rounded-t-md', tone(h.overall))} style={{ height: `${(h.overall / max) * 100}%`, animationDelay: `${i * 70}ms` }} />)}</div></div>}
+    </div>
+    {pr.suggestions.length > 0 && <div className="rise overflow-hidden rounded-xl border border-brand-200 bg-white shadow-[var(--shadow-sm)]"><div className="flex items-center gap-2 bg-[image:var(--brand-grad)] px-4 py-2 text-xs font-bold uppercase tracking-[0.08em] text-white"><Target size={14} />Practise next</div>
+      <ul className="divide-y divide-zinc-100">{pr.suggestions.map((s: any) => <li key={s.code} className="p-4 text-sm"><div className="flex items-center justify-between gap-2"><span className="font-bold">{s.name}</span>{s.score !== null ? <RatingPill v={s.score} /> : <Badge t="blue">new</Badge>}</div>
+        <div className="mt-0.5 text-xs text-zinc-500">{s.reason}</div><div className="mt-1.5">{s.tip}</div><div className="mt-1 text-zinc-600"><b>Drill:</b> {s.drill}</div></li>)}</ul></div>}
+    {!compact && stages.map(st => <div key={st} className="rise overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-[var(--shadow-sm)]"><div className="border-b border-zinc-100 bg-zinc-50 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-zinc-500">Stage {st}: {stageName[st]}{pr.stageNow === st && <span className="ml-2 rounded-full bg-brand-100 px-2 py-0.5 text-brand-700">current</span>}</div>
+      <ul className="divide-y divide-zinc-100">{pr.skills.filter((k: any) => k.stage === st).map((k: any) => <li key={k.code} className="flex items-center gap-3 px-4 py-2.5 text-sm"><span className="w-36 shrink-0 sm:w-44">{k.name}</span>
+        <Bar score={k.score} /><span className="w-16 shrink-0 text-right text-xs text-zinc-600 sm:w-28">{k.score === null ? 'not assessed' : <><b>{k.score}/5</b><span className="hidden sm:inline"> {k.label.toLowerCase()}</span></>}</span></li>)}</ul></div>)}
+  </div>;
+}
