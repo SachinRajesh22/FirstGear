@@ -1,6 +1,6 @@
 import { useState } from 'react'; import { Link } from 'react-router-dom'; import { ArrowRight, CalendarCheck, CheckCircle2, Car, ClipboardCheck, HeartHandshake, MapPin, Quote, ShieldCheck, Star, Trophy, UserRound, Sparkles } from 'lucide-react';
 import { api } from '../api'; import { useLoad } from '../auth'; import { Btn, Input, Select, ErrorMsg, fmtINRx } from './landingParts'; import { Logo } from '../brand'; import { ThemeToggle, CountUp, fireConfetti } from '../fx'; import { Skeleton, cx } from '../ui'; import { useToast } from '../toast';
-const stats: [number, string, string, string][] = [[4800, '+', 'learners trained', ''], [92, '%', 'pass the RTO test', ''], [28, '', 'dual-control cars', ''], [4.9, '', 'average rating', '1']];
+const stats: [number, string, string, string][] = [[900, '+', 'learners trained', ''], [92, '%', 'pass the RTO test', ''], [9, '', 'dual-control cars', ''], [4.9, '', 'average rating', '1']];
 const steps = [[CalendarCheck, 'Book a free trial', 'Tell us where you are. We call you back within a day and fix a no-obligation lesson.'], [Car, 'Learn with a patient instructor', 'Dual-control cars, home pick-up and a woman instructor if you prefer.'], [ClipboardCheck, 'Track every lesson', 'A 1 to 5 rating after each lesson. You and your parents see exactly what to practise next.'], [Trophy, 'Pass your RTO test', 'We handle forms, test booking and give you a test-day car.']] as const;
 const reviews = [['Priya S.', 'Scared of traffic, now I drive to work daily. My instructor never once raised his voice.'], ['Rohan K.', 'Seeing my rating climb after every lesson kept me motivated. Passed first time.'], ['Meera J.', 'Home pick-up and WhatsApp reminders made it effortless. Parents loved the progress updates.']];
 const grads = ['from-indigo-500 to-violet-600', 'from-teal-500 to-emerald-500', 'from-amber-500 to-orange-500', 'from-rose-500 to-pink-600'];
@@ -41,3 +41,4 @@ export default function Landing() {
     <footer className="border-t border-zinc-200 px-5 py-6 text-center text-xs text-zinc-500">© FirstGear Driving School, Pune · Open 6 AM to 8 PM, 7 days a week</footer>
   </div>;
 }
+
