@@ -15,10 +15,12 @@ export default async function seed(pool: pg.Pool) {
   for (const r of withPrim.slice(0, 3)) await pool.query(`UPDATE learners SET prefers_instructor_id=$2 WHERE id=$1`, [r.id, r.primary_instructor_id]);
   // draft schedule for the next Monday (the 7 AM rush day in the base seed)
   const today = ymdIST(new Date()); const dow = new Date(today + 'T00:00:00Z').getUTCDay();
-  const monday = addDays(today, ((8 - dow) % 7) || 7);
+  const monday = addDays(today, new Date(addDays(today, 1) + 'T12:00:00').getDay() === 0 ? 2 : 1);   // demo day = tomorrow (matches base seed)
   try {
     const plan = await buildPlan(monday);
     await persistPlan(plan, { date: monday, mode: 'assisted', by: 'seed' });
     console.log(`engine: draft for ${monday}: ${plan.stats.lessons_proposed} lessons, ${plan.stats.learners_unserved} unserved, ${plan.stats.runtime_ms} ms`);
   } catch (e: any) { console.log('engine: demo draft skipped:', e.message); }
 }
+
+
