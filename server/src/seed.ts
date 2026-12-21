@@ -14,8 +14,8 @@ const monday = addDays(today, new Date(addDays(today, 1) + 'T12:00:00').getDay()
 
 const user = async (role: string, name: string, email: string, phone = '') =>
   (await pool.query('INSERT INTO users(role,name,email,phone,password_hash) VALUES($1,$2,$3,$4,$5) RETURNING id', [role, name, email, phone, hash])).rows[0].id as number;
-await user('owner', 'Anand Kulkarni (Owner)', 'owner@firstgear.in');
-await user('staff', 'Pooja Deshmukh (Front desk)', 'staff@firstgear.in');
+await user('admin', 'Anand Kulkarni (Admin)', 'admin@firstgear.in');
+await user('staff', 'Pooja Deshmukh (Staff)', 'staff@firstgear.in');
 
 // Courses and skills (reference data shared with the real setup)
 await insertReference(pool);
@@ -124,8 +124,10 @@ for (const L of upcoming) { if (rush >= 6) break; if (used.has(L.id)) continue; 
 for (const d of [addDays(today, 1), addDays(monday, 1), addDays(monday, 2), addDays(monday, 3)])
   for (const L of upcoming.slice(0, 40)) if (rnd() < 0.35) for (let t = 0; t < 30; t++) if (place(L, d, 6 * 60 + 15 * ri(0, 52), 'scheduled')) break;
 
+await pool.query('ALTER TABLE lessons DISABLE TRIGGER fg_one_instructor_t');   // demo data is random; real bookings are held to one instructor per course
 const lessonIds: number[] = [];
 for (const r of lessonRows) lessonIds.push((await pool.query('INSERT INTO lessons(enrollment_id,learner_id,instructor_id,vehicle_id,start_ts,end_ts,status,pickup_address) VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT pickup_address FROM learners WHERE id=$2)) RETURNING id', r)).rows[0].id);
+await pool.query('ALTER TABLE lessons ENABLE TRIGGER fg_one_instructor_t');
 // ratings for completed lessons: 1-5 scores that improve with each lesson (stage by stage)
 const byLearner2 = new Map<number, number[]>();
 lessonRows.forEach((r, i) => { if (r[6] === 'completed') { const a = byLearner2.get(r[1]) ?? []; a.push(lessonIds[i]); byLearner2.set(r[1], a); } });

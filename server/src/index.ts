@@ -1,11 +1,12 @@
+import crypto from 'node:crypto';
 import express from 'express'; import cors from 'cors'; import jwt from 'jsonwebtoken'; import bcrypt from 'bcryptjs'; import { z, ZodError } from 'zod';
 import { q, tx, pool } from './db.js';
 import { ensureSchema } from './setup.js'; import { DEFAULTS, getSettings } from './settings.js'; import { AREAS } from './geo.js';
 await ensureSchema();
 import { bus, emit, notify, audit } from './events.js';
-import { auth, STAFF, SECRET, type Req } from './authz.js';
+import { auth, STAFF, SECRET, type Req, revokeToken, tokenOf } from './authz.js';
 import { modules } from './modules/index.js';
-import { HttpError, freeSlots, bookLesson, cancelLesson, rescheduleLesson, reassign, lessonBalance } from './scheduler.js';
+import { restoreFlagged, HttpError, freeSlots, bookLesson, cancelLesson, rescheduleLesson, reassign, lessonBalance } from './scheduler.js';
 import { computeProgress } from './progress.js';
 import { buildInvoiceLines, validateTestDate, ymdIST, istDate, addDays, readiness, lessonMinutes, earliestTestDate, llExpiry } from './rules.js';
 
@@ -19,29 +20,52 @@ const guard = async (req: Req, id: number) => { if (!(await canSee(req, id))) th
 
 // ---------- auth ----------
 app.post('/api/auth/login', async (req, res) => {
-  const { email, password } = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(req.body);
+  const { email, password, role } = z.object({ email: z.string().email(), password: z.string().min(1), role: z.enum(['admin', 'staff', 'instructor', 'learner']).optional() }).parse(req.body);
   const [u] = await q('SELECT * FROM users WHERE email=$1', [email.toLowerCase()]);
   if (!u || !bcrypt.compareSync(password, u.password_hash)) throw new HttpError(401, 'Wrong email or password');
+  // the role picked on the sign-in page must match the account (a parent login counts as learner)
+  const asRole = u.role === 'parent' ? 'learner' : u.role;
+  if (role && role !== asRole) throw new HttpError(401, `No such ${role} exists`);   // never reveal which role the account really has
   const [learner] = await q('SELECT id FROM learners WHERE user_id=$1 OR parent_user_id=$1 ORDER BY id LIMIT 1', [u.id]);
   const [instr] = await q('SELECT id FROM instructors WHERE user_id=$1', [u.id]);
-  const user = { id: u.id, role: u.role, name: u.name, learnerId: learner?.id ?? null, instructorId: instr?.id ?? null };
+  const user = { id: u.id, role: u.role, name: u.name, learnerId: learner?.id ?? null, instructorId: instr?.id ?? null, mustChange: !!u.must_change_password };
   res.json({ token: jwt.sign(user, SECRET, { expiresIn: '12h' }), user });
 });
+/** The signed-in user changes their own password; they must enter the current (given) one first. */
+app.post('/api/auth/change-password', auth(), async (req: Req, res) => {
+  const b = z.object({ current: z.string().min(1, 'Enter your current password'), next: z.string().min(8, 'New password must be at least 8 characters') }).parse(req.body);
+  const [u] = await q('SELECT * FROM users WHERE id=$1', [req.user.id]); if (!u) throw new HttpError(404, 'Account not found');
+  if (!bcrypt.compareSync(b.current, u.password_hash)) throw new HttpError(401, 'Current password is wrong');
+  if (b.current === b.next) throw new HttpError(422, 'Choose a new password that is different from the current one');
+  await q('UPDATE users SET password_hash=$2, must_change_password=FALSE WHERE id=$1', [u.id, bcrypt.hashSync(b.next, 10)]);
+  const user = { ...req.user, mustChange: false }; delete (user as any).iat; delete (user as any).exp;
+  res.json({ token: jwt.sign(user, SECRET, { expiresIn: '12h' }), user });
+});
+app.post('/api/auth/logout', (req, res) => { revokeToken(tokenOf(req)); res.json({ ok: true }); });
 app.get('/api/me', auth(), (req: Req, res) => res.json(req.user));
 app.get('/api/health', (_r, res) => res.json({ ok: true }));
 
 // ---------- enquiries (public form + staff CRM) ----------
-const leadSchema = z.object({ name: z.string().min(2), phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'), source: z.enum(['call', 'walk-in', 'whatsapp', 'web']).default('web'),
+const leadSchema = z.object({ name: z.string().min(2), phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'), email: z.string().email('Enter a valid email').optional(), source: z.enum(['call', 'walk-in', 'whatsapp', 'web']).default('web'),
   vehicle_interest: z.enum(['car', 'scooter']), has_learner_licence: z.boolean().optional(), pickup_address: z.string().optional(), notes: z.string().optional() });
 app.post('/api/public/enquiry', async (req, res) => {
-  const b = leadSchema.parse(req.body);
+  const b = leadSchema.extend({ email: z.string().email('Enter a valid email') }).parse(req.body);
   const [dup] = await q(`SELECT id FROM leads WHERE phone=$1 AND status IN ('new','contacted','trial_booked')`, [b.phone]);
   if (dup) return res.json({ id: dup.id, duplicate: true, message: 'We already have your enquiry. We will call you soon.' });
-  const [l] = await q(`INSERT INTO leads(name,phone,source,vehicle_interest,has_learner_licence,pickup_address,notes,follow_up_on) VALUES($1,$2,$3,$4,$5,$6,$7,CURRENT_DATE+1) RETURNING *`,
-    [b.name, b.phone, b.source, b.vehicle_interest, b.has_learner_licence ?? null, b.pickup_address ?? null, b.notes ?? null]);
+  const [l] = await q(`INSERT INTO leads(name,phone,email,source,vehicle_interest,has_learner_licence,pickup_address,notes,follow_up_on) VALUES($1,$2,$8,$3,$4,$5,$6,$7,CURRENT_DATE+1) RETURNING *`,
+    [b.name, b.phone, b.source, b.vehicle_interest, b.has_learner_licence ?? null, b.pickup_address ?? null, b.notes ?? null, b.email]);
   emit('lead', { id: l.id, name: l.name }); res.status(201).json(l);
 });
 app.get('/api/courses', async (_q, res) => res.json(await q('SELECT * FROM courses ORDER BY price')));
+/** Every enrollment with the learner's details, for the Courses page (grouped by course on the client). */
+app.get('/api/courses/learners', auth(...STAFF), async (_req, res) => res.json(await q(`
+  SELECT e.id AS enrollment_id, e.course_code, e.status, e.lessons_total, e.created_at AS enrolled_on,
+    (SELECT count(*) FROM lessons x WHERE x.enrollment_id=e.id AND NOT x.is_extra AND NOT x.is_trial AND x.status IN ('scheduled','in_progress','completed','late_cancelled','no_show'))::int AS used,
+    l.id AS learner_id, l.name, l.phone, l.email, l.pickup_address, i.name AS instructor_name,
+    COALESCE((SELECT sum(grand_total) FROM invoices v WHERE v.enrollment_id=e.id),0)::float AS billed,
+    COALESCE((SELECT sum(p.amount) FROM payments p JOIN invoices v ON v.id=p.invoice_id WHERE v.enrollment_id=e.id),0)::float AS paid
+  FROM enrollments e JOIN learners l ON l.id=e.learner_id LEFT JOIN instructors i ON i.id=e.primary_instructor_id
+  ORDER BY e.created_at DESC`)));
 const courseBody = z.object({ name: z.string().min(2), price: z.number().min(0), lessons: z.number().int().min(1).max(60), lesson_minutes: z.number().int().min(15).max(120), vehicle_type: z.enum(['car', 'scooter']),
   includes_licence_help: z.boolean().default(false), per_lesson: z.boolean().default(false), extra_lesson_price: z.number().min(0).default(450) });
 app.post('/api/courses', auth(...STAFF), async (req, res) => {
@@ -54,21 +78,62 @@ app.put('/api/courses/:code', auth(...STAFF), async (req, res) => {
   const [c] = await q('UPDATE courses SET name=$2,price=$3,lessons=$4,lesson_minutes=$5,vehicle_type=$6,includes_licence_help=$7,per_lesson=$8,extra_lesson_price=$9 WHERE code=$1 RETURNING *', [req.params.code, b.name, b.price, b.lessons, b.lesson_minutes, b.vehicle_type, b.includes_licence_help, b.per_lesson, b.extra_lesson_price]);
   if (!c) throw new HttpError(404, 'Course not found'); res.json(c);
 });
-/** Owner overview: fleet by state and head counts. */
-app.get('/api/owner/overview', auth(...STAFF), async (_r, res) => {
+/** Admin overview: fleet by state and head counts. */
+app.get('/api/admin/overview', auth(...STAFF), async (_r, res) => {
   const veh = await q(`SELECT v.id, v.label, v.type, v.status,
     EXISTS (SELECT 1 FROM lessons l WHERE l.vehicle_id=v.id AND l.status IN ('scheduled','in_progress') AND now() >= l.start_ts AND now() < l.end_ts) AS running FROM vehicles v WHERE v.status <> 'retired' ORDER BY v.type, v.id`);
   const state = (v: any) => (['in_service', 'broken_down'].includes(v.status) ? 'repair' : v.running ? 'running' : 'unused');
   const fleet: any = { car: { total: 0, running: 0, unused: 0, repair: 0 }, scooter: { total: 0, running: 0, unused: 0, repair: 0 } };
   for (const v of veh) { const f = fleet[v.type]; f.total++; f[state(v)]++; }
-  const [c] = await q(`SELECT (SELECT count(*) FROM users WHERE role IN ('owner','staff'))::int AS staff, (SELECT count(*) FROM instructors WHERE active)::int AS instructors,
+  const [c] = await q(`SELECT (SELECT count(*) FROM users WHERE role IN ('admin','staff'))::int AS staff, (SELECT count(*) FROM instructors WHERE active)::int AS instructors,
     (SELECT count(*) FROM learners)::int AS students, (SELECT count(*) FROM learners l WHERE EXISTS (SELECT 1 FROM enrollments e WHERE e.learner_id=l.id AND e.status='active'))::int AS active_students`);
-  const admins = await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('owner','staff') ORDER BY role DESC, id`);
+  const admins = await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('admin','staff') ORDER BY role DESC, id`);
   res.json({ fleet, vehicles: veh.map((v: any) => ({ ...v, state: state(v) })), counts: c, admins });
 });
 app.get('/api/leads', auth(...STAFF), async (req, res) => res.json(await q(`SELECT * FROM leads ${req.query.status ? 'WHERE status=$1' : ''} ORDER BY (status='converted'), follow_up_on NULLS LAST, created_at DESC LIMIT 200`, req.query.status ? [req.query.status] : [])));
-app.post('/api/leads', auth(...STAFF), async (req, res) => res.status(201).json((await q(`INSERT INTO leads(name,phone,source,vehicle_interest,has_learner_licence,pickup_address,notes,follow_up_on) VALUES($1,$2,$3,$4,$5,$6,$7,CURRENT_DATE+1) RETURNING *`,
-  (b => [b.name, b.phone, b.source, b.vehicle_interest, b.has_learner_licence ?? null, b.pickup_address ?? null, b.notes ?? null])(leadSchema.parse(req.body))))[0]));
+/** Permanently removes an enquiry (the person's details) from the database. */
+app.delete('/api/leads/:id', auth(...STAFF), async (req, res) => {
+  const r = await q('DELETE FROM leads WHERE id=$1 RETURNING id', [+req.params.id]);
+  if (!r.length) throw new HttpError(404, 'Enquiry not found');
+  res.json({ deleted: r[0].id });
+});
+/** Enrols an enquiry: creates the learner profile from the details taken on the call (email included) and enrols them. A password is generated and handed to the learner in person; they change it after first sign-in. */
+const enrolLeadSchema = z.object({ name: z.string().trim().min(2), phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'), email: z.string().trim().email('Enter a valid email'),
+  address: z.string().trim().optional(), pickup_address: z.string().trim().optional(), dob: z.string().optional(), gender: z.enum(['F', 'M', 'O']).or(z.literal('')).optional(),
+  preferred_instructor_gender: z.enum(['F', 'M']).or(z.literal('')).optional(), guardian_name: z.string().trim().optional(), guardian_phone: z.string().trim().optional(),
+  has_learner_licence: z.boolean().default(false), course_code: z.string().min(1, 'Select a course'), lessons: z.number().int().min(1).max(20).optional(), instructor_id: z.number().int().optional(),
+  signature: z.string().trim().min(2, 'The learner must type their full name to sign the enrollment form') });
+app.post('/api/leads/:id/enrol', auth(...STAFF), async (req, res) => {
+  const b = enrolLeadSchema.parse(req.body); const leadId = +req.params.id;
+  const nz = (v: string | undefined) => (v === undefined || v === '' ? null : v);
+  const school = (await getSettings()).school; const area = Object.keys(AREAS).find(a => (b.pickup_address ?? '').toLowerCase().includes(a.toLowerCase()));
+  const pt = area ? AREAS[area] : { lat: school.lat, lng: school.lng };
+  const result = await tx(async c => {
+    const { rows: [lead] } = await c.query('SELECT * FROM leads WHERE id=$1 FOR UPDATE', [leadId]); if (!lead) throw new HttpError(404, 'Enquiry not found');
+    if (lead.status === 'converted') throw new HttpError(409, 'This enquiry has already been enrolled');
+    const email = b.email.toLowerCase();
+    const { rows: [byPhone] } = await c.query('SELECT * FROM learners WHERE phone=$1', [b.phone]);
+    const { rows: [byEmail] } = await c.query('SELECT id, phone FROM learners WHERE lower(email)=$1', [email]);
+    if (byEmail && (!byPhone || byEmail.id !== byPhone.id)) throw new HttpError(409, 'Another learner already uses this email');
+    let l: any;
+    if (byPhone) {
+      const { rows: [u] } = await c.query('UPDATE learners SET name=$2, email=COALESCE(email,$3), address=COALESCE($4,address), pickup_address=COALESCE($5,pickup_address), dob=COALESCE($6,dob), gender=COALESCE($7,gender), preferred_instructor_gender=COALESCE($8,preferred_instructor_gender), guardian_name=COALESCE($9,guardian_name), guardian_phone=COALESCE($10,guardian_phone), has_learner_licence=$11, signed_at=now(), signature=$12 WHERE id=$1 RETURNING *',
+        [byPhone.id, b.name, email, nz(b.address), nz(b.pickup_address), nz(b.dob), nz(b.gender), nz(b.preferred_instructor_gender), nz(b.guardian_name), nz(b.guardian_phone), b.has_learner_licence, b.signature]); l = u;
+    } else {
+      const { rows: [n] } = await c.query('INSERT INTO learners(name,phone,email,address,pickup_address,dob,gender,preferred_instructor_gender,guardian_name,guardian_phone,has_learner_licence,lat,lng,signed_at,signature) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now(),$14) RETURNING *',
+        [b.name, b.phone, email, nz(b.address), nz(b.pickup_address), nz(b.dob), nz(b.gender), nz(b.preferred_instructor_gender), nz(b.guardian_name), nz(b.guardian_phone), b.has_learner_licence, pt.lat, pt.lng, b.signature]); l = n;
+    }
+    let login: { email: string; password: string } | null = null;
+    if (!l.user_id) {
+      const password = genPassword(); const uid = await newUser(c as any, 'learner', l.name, email, password, l.phone);
+      await c.query('UPDATE users SET must_change_password=TRUE WHERE id=$1', [uid]); await c.query('UPDATE learners SET user_id=$2 WHERE id=$1', [l.id, uid]); l.user_id = uid; login = { email, password };
+    }
+    const enrolled = await enrollTx(c as any, { learner_id: l.id, course_code: b.course_code, lessons: b.lessons, instructor_id: b.instructor_id, lead_id: leadId });
+    return { learner: l, login, ...enrolled };
+  });
+  await notify(result.learner.id, 'Welcome to FirstGear! Your enrollment is confirmed. The school will hand you your sign-in details.', 'enrolment');
+  res.status(201).json(result);
+});
 app.patch('/api/leads/:id', auth(...STAFF), async (req, res) => {
   const b = z.object({ status: z.enum(['new', 'contacted', 'trial_booked', 'converted', 'lost']).optional(), follow_up_on: z.string().optional(), notes: z.string().optional() }).parse(req.body);
   res.json((await q('UPDATE leads SET status=COALESCE($2,status), follow_up_on=COALESCE($3,follow_up_on), notes=COALESCE($4,notes) WHERE id=$1 RETURNING *', [req.params.id, b.status, b.follow_up_on, b.notes]))[0]);
@@ -97,6 +162,76 @@ app.post('/api/learners', auth(...STAFF), async (req, res) => {
   const [l] = await q(`INSERT INTO learners(name,phone,email,address,pickup_address,has_learner_licence,preferred_instructor_gender,guardian_name,guardian_phone,dob,lat,lng) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [b.name, b.phone, b.email, b.address, b.pickup_address, b.has_learner_licence, b.preferred_instructor_gender ?? null, b.guardian_name, b.guardian_phone, b.dob, pt.lat, pt.lng]);
   res.status(201).json(l);
+});
+/** A learner walks in: the admin adds them, a random password is generated once and handed over in person. */
+const walkInSchema = learnerSchema.extend({ email: z.string().email('Enter the learner\'s email'), course_code: z.string().min(1, 'Select a course'), lessons: z.number().int().min(1).max(20).optional(), signature: z.string().trim().min(2, 'The learner must type their full name to sign the enrollment form') });
+app.post('/api/learners/walk-in', auth(...STAFF), async (req, res) => {
+  const b = walkInSchema.parse(req.body);
+  const [dup] = await q('SELECT id FROM learners WHERE phone=$1', [b.phone]); if (dup) throw new HttpError(409, `A learner with this phone already exists (#${dup.id})`);
+  const school = (await getSettings()).school; const area = Object.keys(AREAS).find(a => (b.pickup_address ?? '').toLowerCase().includes(a.toLowerCase()));
+  const pt = area ? AREAS[area] : { lat: school.lat, lng: school.lng };
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const bytes = crypto.randomBytes(10);
+  const password = Array.from(bytes, x => alphabet[x % alphabet.length]).join('');
+  const result = await tx(async c => {
+    const uid = await newUser(c as any, 'learner', b.name, b.email, password, b.phone);
+    await c.query('UPDATE users SET must_change_password=TRUE WHERE id=$1', [uid]);
+    const { rows: [l] } = await c.query(`INSERT INTO learners(name,phone,email,address,pickup_address,has_learner_licence,preferred_instructor_gender,guardian_name,guardian_phone,dob,lat,lng,user_id,signed_at,signature) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now(),$14) RETURNING *`,
+      [b.name, b.phone, b.email, b.address, b.pickup_address, b.has_learner_licence, b.preferred_instructor_gender ?? null, b.guardian_name, b.guardian_phone, b.dob, pt.lat, pt.lng, uid, b.signature]);
+    const enrolled = await enrollTx(c as any, { learner_id: l.id, course_code: b.course_code, lessons: b.lessons });
+    return { learner: l, ...enrolled };
+  });
+  const learner = result.learner;
+  await notify(learner.id, 'Welcome to FirstGear! Your enrollment is confirmed. Book your first lesson from your dashboard.', 'enrolment');
+  res.status(201).json({ learner, enrollment: result.enrollment, invoice: result.invoice, login: { email: b.email.toLowerCase(), password } });
+});
+/** Admin edits a learner's profile. The sign-in account (name, phone, email) is kept in step. */
+const learnerEdit = z.object({ name: z.string().trim().min(2), phone: z.string().regex(/^\d{10}$/, 'Phone must be 10 digits'), email: z.string().trim().email('Enter a valid email').or(z.literal('')).optional(),
+  address: z.string().trim().optional(), pickup_address: z.string().trim().optional(), dob: z.string().optional(), gender: z.enum(['F', 'M', 'O']).or(z.literal('')).optional(),
+  preferred_instructor_gender: z.enum(['F', 'M']).or(z.literal('')).optional(), guardian_name: z.string().trim().optional(), guardian_phone: z.string().trim().optional() });
+app.patch('/api/learners/:id', auth('admin'), async (req, res) => {
+  const id = +req.params.id; const b = learnerEdit.parse(req.body);
+  const [l] = await q('SELECT * FROM learners WHERE id=$1', [id]); if (!l) throw new HttpError(404, 'Learner not found');
+  const [dup] = await q('SELECT id FROM learners WHERE phone=$1 AND id<>$2', [b.phone, id]); if (dup) throw new HttpError(409, `Another learner already has this phone (#${dup.id})`);
+  const nz = (v: string | undefined) => (v === undefined || v === '' ? null : v);
+  await tx(async c => {
+    if (l.user_id) {
+      const em = nz(b.email)?.toLowerCase() ?? null;
+      if (em) { const { rows: [u2] } = await c.query('SELECT id FROM users WHERE email=$1 AND id<>$2', [em, l.user_id]); if (u2) throw new HttpError(409, 'That email is already used by another account'); }
+      await c.query('UPDATE users SET name=$2, phone=$3, email=COALESCE($4, email) WHERE id=$1', [l.user_id, b.name, b.phone, em]);
+    }
+    await c.query('UPDATE learners SET name=$2, phone=$3, email=$4, address=$5, pickup_address=$6, dob=$7, gender=$8, preferred_instructor_gender=$9, guardian_name=$10, guardian_phone=$11 WHERE id=$1',
+      [id, b.name, b.phone, nz(b.email), nz(b.address), nz(b.pickup_address), nz(b.dob), nz(b.gender), nz(b.preferred_instructor_gender), nz(b.guardian_name), nz(b.guardian_phone)]);
+  });
+  res.json((await q('SELECT * FROM learners WHERE id=$1', [id]))[0]);
+});
+/** Deletes rows of `table` with the given ids plus everything that depends on them, following the database's foreign keys. */
+async function deleteCascade(c: { query: typeof pool.query }, table: string, ids: number[], depth = 0): Promise<void> {
+  if (!ids.length || depth > 6) return;
+  const { rows: fks } = await c.query(`SELECT conrelid::regclass::text AS child, a.attname AS col, confdeltype AS act,
+      (SELECT a2.attname FROM pg_index i JOIN pg_attribute a2 ON a2.attrelid=i.indrelid AND a2.attnum=i.indkey[0] WHERE i.indrelid=conrelid AND i.indisprimary AND i.indnatts=1) AS pk
+    FROM pg_constraint k JOIN pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=k.conkey[1]
+    WHERE k.contype='f' AND k.confrelid=$1::regclass AND array_length(k.conkey,1)=1`, [table]);
+  for (const fk of fks) {
+    if (fk.child === table) continue;
+    if (fk.act === 'n') { await c.query(`UPDATE ${fk.child} SET ${fk.col}=NULL WHERE ${fk.col} = ANY($1)`, [ids]); continue; }
+    if (fk.pk) { const { rows } = await c.query(`SELECT ${fk.pk} AS id FROM ${fk.child} WHERE ${fk.col} = ANY($1)`, [ids]); await deleteCascade(c, fk.child, rows.map((r: any) => r.id), depth + 1); }
+    else await c.query(`DELETE FROM ${fk.child} WHERE ${fk.col} = ANY($1)`, [ids]);
+  }
+  const { rows: [{ pk }] } = await c.query(`SELECT a.attname AS pk FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0] WHERE i.indrelid=$1::regclass AND i.indisprimary`, [table]);
+  await c.query(`DELETE FROM ${table} WHERE ${pk} = ANY($1)`, [ids]);
+}
+/** Permanently removes a learner: profile, enrollments, lessons, invoices, messages, calendar and the sign-in account. */
+app.delete('/api/learners/:id', auth('admin'), async (req: Req, res) => {
+  const id = +req.params.id; const [l] = await q('SELECT * FROM learners WHERE id=$1', [id]); if (!l) throw new HttpError(404, 'Learner not found');
+  await tx(async c => {
+    await deleteCascade(c as any, 'learners', [id]);
+    for (const uid of [l.user_id, l.parent_user_id]) if (uid) {
+      const { rows: [still] } = await c.query('SELECT 1 FROM learners WHERE user_id=$1 OR parent_user_id=$1 LIMIT 1', [uid]);
+      if (!still) await deleteCascade(c as any, 'users', [uid]);
+    }
+  });
+  audit(req.user?.name ?? 'admin', 'delete_learner', 'learner', id, { name: l.name }).catch(() => {});
+  res.json({ deleted: id });
 });
 app.get('/api/learners/:id', auth(), async (req: Req, res) => {
   const id = +req.params.id; await guard(req, id);
@@ -130,21 +265,23 @@ app.post('/api/learners/:id/mock-test', auth(), async (req: Req, res) => {
 });
 
 // ---------- enrollment + billing ----------
+/** Enrols a learner in a course: enrollment row, invoice and licence tracker. Runs inside the caller's transaction. */
+async function enrollTx(c: { query: typeof pool.query }, b: { learner_id: number; course_code: string; lessons?: number; instructor_id?: number; lead_id?: number }) {
+  const { rows: [co] } = await c.query('SELECT * FROM courses WHERE code=$1', [b.course_code]); if (!co) throw new HttpError(404, 'Unknown course');
+  const { rows: [le] } = await c.query('SELECT * FROM learners WHERE id=$1', [b.learner_id]); if (!le) throw new HttpError(404, 'Learner not found');
+  if (!le.signed_at) throw new HttpError(422, 'Enrollment form must be signed first');
+  const n = co.per_lesson ? (b.lessons ?? 1) : co.lessons; const fee = co.per_lesson ? n * Number(co.price) : Number(co.price);
+  const { rows: [en] } = await c.query('INSERT INTO enrollments(learner_id,course_code,fee,lessons_total,primary_instructor_id) VALUES($1,$2,$3,$4,$5) RETURNING *', [b.learner_id, co.code, fee, n, b.instructor_id ?? null]);
+  const inv = buildInvoiceLines(fee, co.includes_licence_help, co.name);
+  const { rows: [iv] } = await c.query(`INSERT INTO invoices(number,learner_id,enrollment_id,lines,school_total,gst_total,govt_total,grand_total,due_on) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CURRENT_DATE+7) RETURNING *`,
+    [`INV-${new Date().getFullYear()}${String(en.id).padStart(4, '0')}`, b.learner_id, en.id, JSON.stringify(inv.lines), inv.school_total, inv.gst_total, inv.govt_total, inv.grand_total]);
+  if (co.includes_licence_help || co.vehicle_type === 'car') await c.query(`INSERT INTO licences(learner_id,stage) VALUES($1,$2) ON CONFLICT DO NOTHING`, [b.learner_id, le.has_learner_licence ? 'll_applied' : 'docs_pending']);
+  if (b.lead_id) await c.query(`UPDATE leads SET status='converted', learner_id=$2 WHERE id=$1`, [b.lead_id, b.learner_id]);
+  return { enrollment: en, invoice: iv };
+}
 app.post('/api/enrollments', auth(...STAFF), async (req, res) => {
   const b = z.object({ learner_id: z.number().int(), course_code: z.string(), lessons: z.number().int().min(1).max(20).optional(), instructor_id: z.number().int().optional(), lead_id: z.number().int().optional() }).parse(req.body);
-  const out = await tx(async c => {
-    const { rows: [co] } = await c.query('SELECT * FROM courses WHERE code=$1', [b.course_code]); if (!co) throw new HttpError(404, 'Unknown course');
-    const { rows: [le] } = await c.query('SELECT * FROM learners WHERE id=$1', [b.learner_id]); if (!le) throw new HttpError(404, 'Learner not found');
-    if (!le.signed_at) throw new HttpError(422, 'Enrollment form must be signed first');
-    const n = co.per_lesson ? (b.lessons ?? 1) : co.lessons; const fee = co.per_lesson ? n * Number(co.price) : Number(co.price);
-    const { rows: [en] } = await c.query('INSERT INTO enrollments(learner_id,course_code,fee,lessons_total,primary_instructor_id) VALUES($1,$2,$3,$4,$5) RETURNING *', [b.learner_id, co.code, fee, n, b.instructor_id ?? null]);
-    const inv = buildInvoiceLines(fee, co.includes_licence_help, co.name);
-    const { rows: [iv] } = await c.query(`INSERT INTO invoices(number,learner_id,enrollment_id,lines,school_total,gst_total,govt_total,grand_total,due_on) VALUES($1,$2,$3,$4,$5,$6,$7,$8,CURRENT_DATE+7) RETURNING *`,
-      [`INV-${new Date().getFullYear()}${String(en.id).padStart(4, '0')}`, b.learner_id, en.id, JSON.stringify(inv.lines), inv.school_total, inv.gst_total, inv.govt_total, inv.grand_total]);
-    if (co.includes_licence_help || co.vehicle_type === 'car') await c.query(`INSERT INTO licences(learner_id,stage) VALUES($1,$2) ON CONFLICT DO NOTHING`, [b.learner_id, le.has_learner_licence ? 'll_applied' : 'docs_pending']);
-    if (b.lead_id) await c.query(`UPDATE leads SET status='converted', learner_id=$2 WHERE id=$1`, [b.lead_id, b.learner_id]);
-    return { enrollment: en, invoice: iv };
-  });
+  const out = await tx(c => enrollTx(c as any, b));
   await notify(b.learner_id, 'Welcome to FirstGear! Your enrollment is confirmed. Book your first lesson from your dashboard.', 'enrolment'); res.status(201).json(out);
 });
 app.get('/api/invoices', auth(...STAFF), async (req, res) => res.json(await q(`SELECT i.*, l.name AS learner_name, l.phone, COALESCE((SELECT sum(amount) FROM payments p WHERE p.invoice_id=i.id),0)::float AS paid FROM invoices i JOIN learners l ON l.id=i.learner_id
@@ -170,9 +307,9 @@ app.post('/api/invoices/:id/pay', auth(...STAFF), async (req, res) => {
 // ---------- scheduling ----------
 app.get('/api/slots', auth(), async (req: Req, res) => {
   const qs = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), enrollment_id: z.coerce.number().optional(), vehicle: z.enum(['car', 'scooter']).optional(), gender: z.enum(['F', 'M']).optional() }).parse(req.query);
-  let vehicle = qs.vehicle ?? 'car', gender = qs.gender ?? null;
-  if (qs.enrollment_id) { const b = await lessonBalance({ query: (t: string, p: any[]) => q(t, p).then(rows => ({ rows })) }, qs.enrollment_id); vehicle = b.vehicle_type; if (!gender) { const [l] = await q('SELECT preferred_instructor_gender g FROM learners WHERE id=$1', [b.learner_id]); gender = l?.g ?? null; } }
-  res.json(await freeSlots({ date: qs.date, vehicle, minutes: lessonMinutes(vehicle), genderPref: gender as any }));
+  let vehicle = qs.vehicle ?? 'car', gender = qs.gender ?? null; let primaryId: number | null = null;
+  if (qs.enrollment_id) { const b = await lessonBalance({ query: (t: string, p: any[]) => q(t, p).then(rows => ({ rows })) }, qs.enrollment_id); vehicle = b.vehicle_type; primaryId = b.primary_instructor_id ?? null; if (!gender) { const [l] = await q('SELECT preferred_instructor_gender g FROM learners WHERE id=$1', [b.learner_id]); gender = l?.g ?? null; } }
+  res.json(await freeSlots({ date: qs.date, vehicle, minutes: lessonMinutes(vehicle), genderPref: gender as any, instructorId: primaryId }));
 });
 const bookSchema = z.object({ enrollment_id: z.number().int(), start: z.string(), instructor_id: z.number().int().optional(), vehicle_id: z.number().int().optional(), pickup: z.string().optional(), trial: z.boolean().optional() });
 app.post('/api/lessons', auth(), async (req: Req, res) => {
@@ -184,13 +321,28 @@ app.post('/api/lessons', auth(), async (req: Req, res) => {
 });
 async function lessonGuard(req: Req, lessonId: number) { const [l] = await q('SELECT learner_id FROM lessons WHERE id=$1', [lessonId]); if (!l) throw new HttpError(404, 'Lesson not found'); await guard(req, l.learner_id); return l; }
 app.post('/api/lessons/:id/cancel', auth(), async (req: Req, res) => {
-  const l = await lessonGuard(req, +req.params.id); const out = await tx(c => cancelLesson(c, +req.params.id, req.user.name));
-  await audit(req.user.name, out.status, 'lesson', out.id); await notify(l.learner_id, out.message, 'cancellation'); emit('lesson', { id: out.id, action: 'cancelled' }); res.json(out);
+  const l = await lessonGuard(req, +req.params.id); const byStaff = STAFF.includes(req.user.role); const out = await tx(c => cancelLesson(c, +req.params.id, req.user.name, byStaff));
+  await audit(req.user.name, out.status, 'lesson', out.id); await notify(l.learner_id, out.message, 'cancellation');
+  if (!byStaff) { const [nm] = await q('SELECT name FROM learners WHERE id=$1', [l.learner_id]); await notify(null, `${nm?.name ?? 'A learner'} cancelled the lesson on ${new Date(out.start_ts).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}. The slot is free and the lesson is back in their balance, ready to re-allocate in the Smart planner.`, 'cancellation', 'push', 'staff'); } emit('lesson', { id: out.id, action: 'cancelled' }); res.json(out);
 });
 app.post('/api/lessons/:id/reschedule', auth(), async (req: Req, res) => {
   const b = z.object({ start: z.string() }).parse(req.body); const l = await lessonGuard(req, +req.params.id);
   const out = await tx(c => rescheduleLesson(c, +req.params.id, new Date(b.start), STAFF.includes(req.user.role)));
   await audit(req.user.name, 'reschedule', 'lesson', out.id, { to: b.start }); await notify(l.learner_id, 'Your lesson has been moved to the new time.', 'reschedule'); emit('lesson', { id: out.id, action: 'moved' }); res.json(out);
+});
+const onLessonDay = (req: Req, l: any) => { if (ymdIST(new Date(l.start_ts)) !== ymdIST(new Date())) throw new HttpError(409, 'You can only work on a lesson on the day it is scheduled'); };
+app.post('/api/lessons/:id/attendance', auth('instructor', ...STAFF), async (req: Req, res) => {
+  const b = z.object({ attendance: z.enum(['present_uniform', 'present_no_uniform', 'absent']) }).parse(req.body);
+  const out = await tx(async c => {
+    const { rows: [l] } = await c.query('SELECT * FROM lessons WHERE id=$1 FOR UPDATE', [req.params.id]); if (!l) throw new HttpError(404, 'Lesson not found');
+    if (req.user.role === 'instructor' && l.instructor_id !== req.user.instructorId) throw new HttpError(403, 'This is not your lesson');
+    onLessonDay(req, l);
+    if (!['scheduled', 'in_progress', 'no_show'].includes(l.status)) throw new HttpError(409, `Lesson is ${l.status}`);
+    const status = b.attendance === 'absent' ? 'no_show' : (l.status === 'no_show' ? 'scheduled' : l.status);
+    const { rows: [u] } = await c.query('UPDATE lessons SET attendance=$2, status=$3 WHERE id=$1 RETURNING *', [l.id, b.attendance, status]); return u;
+  });
+  if (b.attendance === 'absent') await notify(out.learner_id, 'You were marked absent for your lesson today. It counts as used.', 'no_show');
+  await audit(req.user.name, 'attendance:' + b.attendance, 'lesson', out.id); emit('lesson', { id: out.id, action: 'attendance' }); res.json(out);
 });
 app.post('/api/lessons/:id/start', auth('instructor', ...STAFF), async (req, res) => {
   const [l] = await q(`UPDATE lessons SET status='in_progress', actual_start=now() WHERE id=$1 AND status='scheduled' RETURNING *`, [req.params.id]); if (!l) throw new HttpError(409, 'Lesson is not in a startable state');
@@ -200,7 +352,7 @@ app.post('/api/lessons/:id/complete', auth('instructor', ...STAFF), async (req: 
   const b = z.object({ scores: z.array(z.object({ skill: z.string(), score: z.number().int().min(1).max(10) })).min(1, 'Answer at least one question'), distance_km: z.number().min(0).max(200).optional(), smoothness_score: z.number().int().min(0).max(100).optional(), note: z.string().optional() }).parse(req.body);
   const out = await tx(async c => {
     const { rows: [l] } = await c.query('SELECT * FROM lessons WHERE id=$1 FOR UPDATE', [req.params.id]); if (!l) throw new HttpError(404, 'Not found');
-    if (!['scheduled', 'in_progress'].includes(l.status)) throw new HttpError(409, `Lesson is ${l.status}`);
+    if (!['scheduled', 'in_progress'].includes(l.status)) throw new HttpError(409, `Lesson is ${l.status}`); onLessonDay(req, l);
     const { rows: names } = await c.query('SELECT code,name FROM skills'); const nm = new Map(names.map((s: any) => [s.code, s.name]));
     for (const r of b.scores) { if (!nm.has(r.skill)) throw new HttpError(422, `Unknown question ${r.skill}`);
       await c.query(`INSERT INTO lesson_ratings(lesson_id,learner_id,skill_code,rating,score) VALUES($1,$2,$3,$4,$5) ON CONFLICT (lesson_id,skill_code) DO UPDATE SET score=EXCLUDED.score, rating=EXCLUDED.rating`, [l.id, l.learner_id, r.skill, r.score >= 7 ? 'good' : 'needs_work', r.score]); }
@@ -219,7 +371,7 @@ app.post('/api/lessons/:id/complete', auth('instructor', ...STAFF), async (req: 
 app.get('/api/instructor/today', auth('instructor', ...STAFF), async (req: Req, res) => {
   const date = String(req.query.date ?? ymdIST(new Date()));
   const iid = req.user.role === 'instructor' ? req.user.instructorId : req.query.instructor_id ? +req.query.instructor_id : null;
-  const rows = await q(`SELECT l.id, l.learner_id, l.start_ts, l.end_ts, l.status, l.is_extra, l.is_trial, l.pickup_address, l.overall_rating::float AS lesson_rating, le.name AS learner_name, le.phone, le.preferred_instructor_gender AS pref, v.label AS vehicle_label, v.id AS vehicle_id, c.name AS course_name, l.enrollment_id
+  const rows = await q(`SELECT l.id, l.learner_id, l.start_ts, l.end_ts, l.status, l.attendance, l.is_extra, l.is_trial, l.pickup_address, l.overall_rating::float AS lesson_rating, le.name AS learner_name, le.phone, le.preferred_instructor_gender AS pref, v.label AS vehicle_label, v.id AS vehicle_id, c.name AS course_name, l.enrollment_id
     FROM lessons l JOIN learners le ON le.id=l.learner_id LEFT JOIN vehicles v ON v.id=l.vehicle_id JOIN enrollments e ON e.id=l.enrollment_id JOIN courses c ON c.code=e.course_code
     WHERE ($1::int IS NULL OR l.instructor_id=$1) AND l.start_ts >= $2 AND l.start_ts < $3 AND l.status NOT IN ('cancelled','late_cancelled') ORDER BY l.start_ts`, [iid, istDate(date), istDate(addDays(date, 1))]);
   const cards = await Promise.all(rows.map(async (r: any) => { const p = await computeProgress(r.learner_id);
@@ -248,8 +400,8 @@ app.post('/api/instructors/:id/leave', auth(...STAFF), async (req: Req, res) => 
   const b = z.object({ from_date: z.string(), to_date: z.string().optional(), reason: z.string().default('Sick') }).parse(req.body); const to = b.to_date ?? b.from_date;
   const out = await tx(async c => { await c.query('INSERT INTO leave(instructor_id,from_date,to_date,reason) VALUES($1,$2,$3,$4)', [req.params.id, b.from_date, to, b.reason]);
     return reassign(c, { instructorId: +req.params.id, fromDate: b.from_date, toDate: to }); });
-  for (const m of out.moved) { const [l] = await q('SELECT learner_id FROM lessons WHERE id=$1', [m.lessonId]); await notify(l.learner_id, 'Your instructor is unavailable. Your lesson is kept with a new instructor at the same time.', 'reassign'); }
-  for (const u of out.unresolved) { const [l] = await q('SELECT learner_id FROM lessons WHERE id=$1', [u.lessonId]); await notify(l.learner_id, 'Your instructor is unavailable and we could not find a replacement at your time. Please choose a new slot.', 'reschedule_needed'); }
+  for (const m of out.moved) { const [l] = await q('SELECT learner_id FROM lessons WHERE id=$1', [m.lessonId]); await notify(l.learner_id, 'Your instructor is unavailable. Your lesson stays at the same time.', 'reassign'); }
+  for (const u of out.unresolved) { const [l] = await q('SELECT learner_id FROM lessons WHERE id=$1', [u.lessonId]); await notify(l.learner_id, 'Your instructor is unavailable on that day. The school will move your lesson to another day with the same instructor.', 'reschedule_needed'); }
   await audit(req.user.name, 'instructor_leave', 'instructor', +req.params.id, out); emit('board', { reason: 'leave' }); res.json(out);
 });
 
@@ -273,7 +425,7 @@ app.post('/api/vehicles/:id/breakdown', auth(...STAFF, 'instructor'), async (req
 });
 app.post('/api/vehicles/:id/resolve', auth(...STAFF), async (req, res) => {
   const b = z.object({ cost: z.number().min(0).default(0) }).parse(req.body);
-  await q(`UPDATE vehicles SET status='available' WHERE id=$1`, [req.params.id]); await q('UPDATE breakdowns SET resolved_at=now(), cost=$2 WHERE vehicle_id=$1 AND resolved_at IS NULL', [req.params.id, b.cost]); emit('board', {}); res.json({ ok: true });
+  await q(`UPDATE vehicles SET status='available' WHERE id=$1`, [req.params.id]); await q('UPDATE breakdowns SET resolved_at=now(), cost=$2 WHERE vehicle_id=$1 AND resolved_at IS NULL', [req.params.id, b.cost]); const restored = await tx(c => restoreFlagged(c)); emit('board', {}); emit('lesson', { action: 'restored' }); res.json({ ok: true, restored });
 });
 app.post('/api/vehicles/:id/costs', auth(...STAFF), async (req, res) => {
   const b = z.object({ kind: z.enum(['fuel', 'service', 'repair', 'insurance']), amount: z.number().positive(), note: z.string().optional() }).parse(req.body);
@@ -387,6 +539,7 @@ app.get('/api/events', auth(), (req, res) => {
 
 // ---------- first-run setup, team and fleet management ----------
 const pw = z.string().min(8, 'Password must be at least 8 characters');
+const genPassword = () => { const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; return Array.from(crypto.randomBytes(10), x => alphabet[x % alphabet.length]).join(''); };
 const newUser = async (c: { query: typeof pool.query }, role: string, name: string, email: string, password: string, phone?: string) => {
   const em = email.toLowerCase();
   const { rows: [dup] } = await c.query('SELECT id FROM users WHERE email=$1', [em]); if (dup) throw new HttpError(409, 'That email is already used by another account');
@@ -400,14 +553,14 @@ app.post('/api/setup', async (req, res) => {
   const out = await tx(async c => {
     await c.query('LOCK TABLE users IN EXCLUSIVE MODE');
     const { rows: [n] } = await c.query('SELECT count(*)::int n FROM users'); if (n.n > 0) throw new HttpError(409, 'Setup is already done. Please sign in.');
-    const id = await newUser(c as any, 'owner', b.name, b.email, b.password);
+    const id = await newUser(c as any, 'admin', b.name, b.email, b.password);
     await c.query(`INSERT INTO settings(key,value) VALUES('school',$1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify({ ...DEFAULTS.school, name: b.school_name })]);
-    return { id, role: 'owner', name: b.name };
+    return { id, role: 'admin', name: b.name };
   });
   res.status(201).json(tokenFor(out));
 });
 app.get('/api/team', auth(...STAFF), async (_r, res) => res.json({
-  staff: await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('owner','staff') ORDER BY id`),
+  staff: await q(`SELECT id, name, email, phone, role FROM users WHERE role IN ('admin','staff') ORDER BY id`),
   instructors: await q(`SELECT i.*, u.email, u.phone,
     (SELECT count(*) FROM lessons l WHERE l.instructor_id=i.id AND l.status='completed')::int AS lessons_done,
     (SELECT count(DISTINCT l.learner_id) FROM lessons l WHERE l.instructor_id=i.id AND l.status IN ('scheduled','in_progress','completed'))::int AS learners,
@@ -415,7 +568,7 @@ app.get('/api/team', auth(...STAFF), async (_r, res) => res.json({
     EXISTS (SELECT 1 FROM leave lv WHERE lv.instructor_id=i.id AND CURRENT_DATE BETWEEN lv.from_date AND lv.to_date) AS on_leave
     FROM instructors i LEFT JOIN users u ON u.id=i.user_id ORDER BY i.active DESC, i.id`),
 }));
-app.post('/api/staff', auth('owner'), async (req, res) => {
+app.post('/api/staff', auth('admin'), async (req, res) => {
   const b = z.object({ name: z.string().min(2), email: z.string().email(), password: pw, phone: z.string().optional() }).parse(req.body);
   const id = await newUser({ query: pool.query.bind(pool) } as any, 'staff', b.name, b.email, b.password, b.phone);
   res.status(201).json({ id });
@@ -467,6 +620,8 @@ app.post('/api/learners/:id/account', auth(...STAFF), async (req, res) => {
 
 import calendarRoutes from './calendar.js';
 calendarRoutes(app);
+import chatRoutes from './chat.js';
+chatRoutes(app);
 
 // feature modules (scheduling engine, comms, finance, operations) mount their own routes
 for (const m of modules) { const mod = await import(`./modules/${m}/routes.js`); mod.default(app); }
@@ -474,7 +629,8 @@ for (const m of modules) { const mod = await import(`./modules/${m}/routes.js`);
 app.use((err: any, _req: any, res: any, _next: any) => {
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
   if (err instanceof ZodError) return res.status(400).json({ error: err.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ') });
-  if (err.code === '23P01') return res.status(409).json({ error: 'That time is already taken (instructor or car busy).' });
+  if (err.code === 'FG001') return res.status(409).json({ error: 'A learner keeps the same instructor for the whole course.' });
+  if (err.code === '23P01') return res.status(409).json({ error: err.constraint === 'no_learner_overlap' ? 'This learner already has a lesson at that time.' : err.constraint === 'no_vehicle_overlap' ? 'That car is already booked at that time.' : 'That instructor is already teaching at that time.' });
   if (err.code === '23514') return res.status(422).json({ error: 'A business rule was violated: ' + (err.constraint ?? '') });
   console.error(err); res.status(500).json({ error: 'Something went wrong' });
 });

@@ -1,7 +1,7 @@
 # FirstGear Driving School Management System
 
 One platform from first enquiry to licence in hand: CRM, enrollment with e-sign, constraint-safe scheduling, instructor app, progress tracking,
-licence/RTO tracker, fleet, GST billing and an owner dashboard.
+licence/RTO tracker, fleet, GST billing and an admin dashboard.
 
 Stack: React + Vite + Tailwind (PWA-friendly) · Node + Express + TypeScript · PostgreSQL · JWT + bcrypt · Zod · Server-Sent Events.
 
@@ -12,9 +12,9 @@ Three terminals, from `D:\firstgear` (or double-click `start-all.cmd`):
 3. `cd client; npm run dev`     (http://localhost:5173)
 
 ## First use
-The system starts empty. Open the site, go to **Sign in**, and the first screen asks you to create the owner account (school name, your name, email, password).
+The system starts empty. Open the site, go to **Sign in**, and the first screen asks you to create the admin account (school name, your name, email, password).
 Then, in the app:
-1. **Team**: add instructors (they get their own login) and front-desk staff.
+1. **Team**: add instructors (they get their own login) and staff.
 2. **Fleet**: add your cars and scooters.
 3. **Operations > Settings**: set hours, rates, school location and monthly fixed costs.
 4. **Enquiries**: callback requests from the public page land here. Enrol a learner, then book lessons from **Schedule** or the **Smart planner**.

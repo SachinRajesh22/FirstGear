@@ -6,9 +6,10 @@ DROP TABLE IF EXISTS settings, vehicle_costs, mock_tests, reviews, audit_log, no
 
 CREATE TABLE users (
   id SERIAL PRIMARY KEY,
-  role TEXT NOT NULL CHECK (role IN ('owner','staff','instructor','learner','parent')),
+  role TEXT NOT NULL CHECK (role IN ('admin','staff','instructor','learner','parent')),
   name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, phone TEXT,
-  password_hash TEXT NOT NULL
+  password_hash TEXT NOT NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE instructors (
@@ -29,6 +30,7 @@ CREATE TABLE learners (
   address TEXT, pickup_address TEXT,
   has_learner_licence BOOLEAN NOT NULL DEFAULT FALSE,
   preferred_instructor_gender TEXT CHECK (preferred_instructor_gender IN ('F','M')),
+  accepts_other_gender BOOLEAN NOT NULL DEFAULT FALSE,   -- learner agreed to an instructor of the other gender
   guardian_name TEXT, guardian_phone TEXT, parent_user_id INT REFERENCES users(id),
   docs JSONB NOT NULL DEFAULT '{}'::jsonb,   -- {id:true, address_proof:true, photo:true}
   signed_at TIMESTAMPTZ, signature TEXT,
@@ -38,7 +40,7 @@ CREATE INDEX learners_search ON learners (lower(name), phone);
 
 CREATE TABLE leads (
   id SERIAL PRIMARY KEY,
-  name TEXT NOT NULL, phone TEXT NOT NULL,
+  name TEXT NOT NULL, phone TEXT NOT NULL, email TEXT,
   source TEXT NOT NULL CHECK (source IN ('call','walk-in','whatsapp','web')),
   vehicle_interest TEXT CHECK (vehicle_interest IN ('car','scooter')),
   has_learner_licence BOOLEAN, pickup_address TEXT, notes TEXT,
@@ -63,6 +65,13 @@ CREATE TABLE vehicles (
   status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','in_service','broken_down','retired')),
   insurance_expiry DATE, puc_expiry DATE, next_service_on DATE,
   odometer_km INT NOT NULL DEFAULT 0, service_every_km INT NOT NULL DEFAULT 5000, last_service_km INT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE instructor_availability (
+  instructor_id INT NOT NULL REFERENCES instructors(id) ON DELETE CASCADE,
+  day DATE NOT NULL,
+  slots TEXT[] NOT NULL,           -- hour starts the instructor is free, e.g. {06:00,07:00}
+  PRIMARY KEY (instructor_id, day)
 );
 
 CREATE TABLE leave (
@@ -101,6 +110,7 @@ CREATE TABLE lessons (
   distance_km NUMERIC(6,1), smoothness_score INT,
   summary TEXT, overall_rating NUMERIC(3,1), reminder_sent BOOLEAN NOT NULL DEFAULT FALSE,
   cancelled_at TIMESTAMPTZ,
+  attendance TEXT CHECK (attendance IN ('present_uniform','present_no_uniform','absent')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (end_ts > start_ts),
   -- the headline guarantee: an instructor or a vehicle can never be in two live lessons at once

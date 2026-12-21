@@ -3,9 +3,9 @@ import { api } from '../api';
 import { useLoad, useLive } from '../auth';
 import { Badge, Card } from '../ui';
 
-/** Owner view: fleet by state (running now, unused, under repair), head counts and admin staff. */
-export default function OwnerOverview() {
-  const { data, reload } = useLoad(() => api('/owner/overview'));
+/** Admin view: fleet by state (running now, unused, under repair), head counts and admin staff. */
+export default function AdminOverview() {
+  const { data, reload } = useLoad(() => api('/admin/overview'));
   useLive(e => ['lesson', 'board', 'breakdown'].includes(e.type) && reload());
   if (!data) return null;
   const { fleet, counts, admins, vehicles } = data;
@@ -41,11 +41,11 @@ export default function OwnerOverview() {
           </div>
         </Card>
 
-        <Card title="Admin staff">
+        <Card title="Admins and staff">
           <ul className="divide-y divide-zinc-100 text-sm">
             {admins.map((a: any) => (
               <li key={a.id} className="py-2">
-                <div className="flex items-center gap-2"><span className="font-semibold">{a.name}</span><Badge t={a.role === 'owner' ? 'violet' : 'gray'}>{a.role === 'owner' ? 'Owner' : 'Front desk'}</Badge></div>
+                <div className="flex items-center gap-2"><span className="font-semibold">{a.name}</span><Badge t={a.role === 'admin' ? 'violet' : 'gray'}>{a.role === 'admin' ? 'Admin' : 'Staff'}</Badge></div>
                 <div className="mt-0.5 flex items-center gap-1 text-xs text-zinc-500"><Mail size={12} />{a.email}{a.phone ? ` · ${a.phone}` : ''}</div>
               </li>
             ))}

@@ -16,7 +16,7 @@ export default async function seed(pool: pg.Pool) {
   let li = 0;
   for (const [k, h] of hist.entries()) {
     const at = new Date(Date.now() - h.ago * 86400e3);
-    const { rows: [d] } = await pool.query(`INSERT INTO disruptions(kind,vehicle_id,instructor_id,area,delay_minutes,severity,started_at,resolved_at,status,impact,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'resolved',$9,'owner') RETURNING id`,
+    const { rows: [d] } = await pool.query(`INSERT INTO disruptions(kind,vehicle_id,instructor_id,area,delay_minutes,severity,started_at,resolved_at,status,impact,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'resolved',$9,'admin') RETURNING id`,
       [h.kind, ['traffic', 'breakdown', 'road_closure'].includes(h.kind) ? v[k % v.length].id : null, h.kind === 'instructor_absence' ? ins[0].id : null, h.area, h.delay, h.sev, at, new Date(+at + 3 * 3600e3),
        JSON.stringify({ affected: h.n, moved: h.action === 'student_cancel' ? 0 : h.n, preserved: 40 + k * 3, unresolved: 0, notified: h.n * 2, penalty: +(h.n * h.pen).toFixed(1), explanation: `Handled ${h.why}: ${h.n} lesson(s) changed, the rest of the day untouched.` })]);
     for (let j = 0; j < h.n && li < lessons.length; j++, li++) {

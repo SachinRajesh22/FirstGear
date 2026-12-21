@@ -27,7 +27,7 @@ async function run() {
   if (a) {
     const [ls] = await q('SELECT * FROM lessons WHERE id=$1', [a.later_lesson]);
     const [r] = await q(`INSERT INTO availability_requests(learner_id,enrollment_id,instructor_id,vehicle_id,start_ts,end_ts,pickup,status,deadline,lesson_id,created_by,created_at,responded_at,reminder_sent)
-      VALUES($1,$2,$3,$4,$5,$6,$7,'booked',$8,$9,'Owner',$10,$11,true) RETURNING id`, [a.id, a.enrollment_id, ls.instructor_id, ls.vehicle_id, ls.start_ts, ls.end_ts, a.pickup_address, ago(20), ls.id, ago(26), ago(25.5)]);
+      VALUES($1,$2,$3,$4,$5,$6,$7,'booked',$8,$9,'Admin',$10,$11,true) RETURNING id`, [a.id, a.enrollment_id, ls.instructor_id, ls.vehicle_id, ls.start_ts, ls.end_ts, a.pickup_address, ago(20), ls.id, ago(26), ago(25.5)]);
     await msg(a, 'out', `Hi ${a.name.split(' ')[0]}, are you available for your Car driving lesson on ${E.fmtDate(ls.start_ts)} from ${E.fmtTime(ls.start_ts)} to ${E.fmtTime(ls.end_ts)}? Reply YES to confirm, NO to decline.`, 'read', 26, 'lesson_availability_request', r.id);
     await msg(a, 'in', 'haan ok', 'read', 25.5, null, r.id);
     await msg(a, 'out', `Confirmed! Your lesson is booked: ${E.fmtDate(ls.start_ts)}, ${E.fmtTime(ls.start_ts)}-${E.fmtTime(ls.end_ts)}. See you there!`, 'read', 25.4, 'lesson_booked', r.id);
@@ -36,7 +36,7 @@ async function run() {
   if (b) {
     const [ls] = await q('SELECT * FROM lessons WHERE id=$1', [b.later_lesson]);
     const [r] = await q(`INSERT INTO availability_requests(learner_id,enrollment_id,instructor_id,vehicle_id,start_ts,end_ts,pickup,status,deadline,created_by,created_at,responded_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7,'declined',$8,'Owner',$9,$10) RETURNING id`, [b.id, b.enrollment_id, ls.instructor_id, ls.vehicle_id, ls.start_ts, ls.end_ts, b.pickup_address, ago(8), ago(30), ago(29.2)]);
+      VALUES($1,$2,$3,$4,$5,$6,$7,'declined',$8,'Admin',$9,$10) RETURNING id`, [b.id, b.enrollment_id, ls.instructor_id, ls.vehicle_id, ls.start_ts, ls.end_ts, b.pickup_address, ago(8), ago(30), ago(29.2)]);
     await msg(b, 'out', `Hi ${b.name.split(' ')[0]}, are you available for your Car driving lesson on ${E.fmtDate(ls.start_ts)}? Reply YES or NO.`, 'read', 30, 'lesson_availability_request', r.id);
     await msg(b, 'in', 'nahi, exam hai that day', 'read', 29.2, null, r.id);
     await msg(b, 'out', 'No problem, we have released that slot. Message us whenever you want to book another lesson.', 'read', 29.1, 'lesson_declined_ack', r.id);
@@ -95,12 +95,12 @@ async function run() {
   for (const p of pool2) {
     if (made >= 2) break;
     for (; si < slots.length; si += 4) {
-      try { await E.createRequest({ learnerId: p.id, start: new Date(slots[si].start), createdBy: 'Owner' }); made++; si += 4; break; } catch { /* try next slot */ }
+      try { await E.createRequest({ learnerId: p.id, start: new Date(slots[si].start), createdBy: 'Admin' }); made++; si += 4; break; } catch { /* try next slot */ }
     }
   }
   if (noConsent) {
     await q('UPDATE learners SET whatsapp_consent=false WHERE id=$1', [noConsent.id]);
-    for (const s of slots.slice(2)) { try { await E.createRequest({ learnerId: noConsent.id, start: new Date(s.start), createdBy: 'Owner' }); break; } catch { /* next */ } }
+    for (const s of slots.slice(2)) { try { await E.createRequest({ learnerId: noConsent.id, start: new Date(s.start), createdBy: 'Admin' }); break; } catch { /* next */ } }
   }
   const spare = rest.filter((p: any) => !used.includes(p) && !wl.slice(0, 2).includes(p) && p.later_lesson);
   if (spare[0]) await E.addWaitlist({ learnerId: spare[0].id, wants: 'earlier', note: 'Test in 2 weeks, wants to move lessons up' });

@@ -20,8 +20,8 @@ export interface Lrn {
   prefGender: 'F' | 'M' | null; needTrans: string | null; prefInstructor: number | null; primaryInstructor: number | null;
   histInstr: number[]; histVeh: number[]; done: number; usualMin: number | null; prio: PrioResult; due: boolean; dueReason: string;
 }
-export interface Instr { id: number; name: string; gender: 'F' | 'M'; shift: 'morning' | 'evening'; rate: number; quals: string[]; weeklyDays: number[]; onLeave: boolean; active: boolean }
-export interface Veh { id: number; label: string; type: 'car' | 'scooter'; transmission: string; status: string }
+export interface Instr { id: number; name: string; gender: 'F' | 'M'; shift: 'morning' | 'evening'; rate: number; quals: string[]; weeklyDays: number[]; onLeave: boolean; active: boolean; cal: boolean; calSlots: number[] | null }
+export interface Veh { id: number; label: string; type: 'car' | 'scooter'; transmission: string; status: string; load?: number }
 export interface Item { key: string; learnerId: number; name: string; instructorId: number; vehicleId: number | null; start: number; end: number; loc: Loc; fixed: boolean; lessonId?: number; consent?: boolean; locked?: boolean }
 export interface Ctx {
   date: string; dow: number; dayStartMs: number; open: boolean; openMin: number; closeMin: number; notBefore: number;
@@ -50,9 +50,17 @@ export class State {
   proposed(): Item[] { return this.all().filter(i => !i.fixed); }
 }
 
+/** An instructor's calendar lists the hours they are free; a lesson fits only if every hour it touches is free. */
+export function calCovers(slots: number[] | null, start: number, end: number) {
+  if (!slots) return false;
+  for (let h = Math.floor(start / 60); h * 60 < end; h++) if (!slots.includes(h * 60)) return false;
+  return true;
+}
 // ---------- hard constraints ----------
+/** A weekday off is overridden when the instructor has marked that exact date as free on their calendar. */
+const worksOn = (ctx: Ctx, i: Instr) => i.weeklyDays.includes(ctx.dow) || (i.cal && !!i.calSlots);
 export function eligibleInstructors(ctx: Ctx, L: Lrn): Instr[] {
-  return [...ctx.instr.values()].filter(i => i.active && !i.onLeave && i.weeklyDays.includes(ctx.dow) && i.quals.includes(L.vtype));
+  return [...ctx.instr.values()].filter(i => i.active && !i.onLeave && worksOn(ctx, i) && i.quals.includes(L.vtype) && (!L.primaryInstructor || i.id === L.primaryInstructor) && (!i.cal || !!i.calSlots));
 }
 export function eligibleVehicles(ctx: Ctx, L: Lrn): Veh[] {
   return [...ctx.veh.values()].filter(v => v.status === 'available' && v.type === L.vtype && (!L.needTrans || v.transmission === L.needTrans));
@@ -83,8 +91,10 @@ export function checkInstructor(ctx: Ctx, st: State, L: Lrn, I: Instr, start: nu
   const end = start + L.minutes;
   if (!I.active) out.push({ code: 'instructor_inactive', severity: 'hard', message: `${I.name} is not active` });
   if (I.onLeave) out.push({ code: 'leave', severity: 'hard', message: `${I.name} is on leave` });
-  if (!I.weeklyDays.includes(ctx.dow)) out.push({ code: 'day_off', severity: 'hard', message: `${I.name} does not work this weekday` });
+  if (!worksOn(ctx, I)) out.push({ code: 'day_off', severity: 'hard', message: `${I.name} does not work this weekday` });
   if (!I.quals.includes(L.vtype)) out.push({ code: 'qualification', severity: 'hard', message: `${I.name} is not qualified for ${L.vtype}` });
+  if (L.primaryInstructor && L.primaryInstructor !== I.id) out.push({ code: 'one_instructor', severity: 'hard', message: `${L.name} keeps the same instructor for the whole course` });
+  if (I.cal && !calCovers(I.calSlots, start, end)) out.push({ code: 'instructor_calendar', severity: 'hard', message: `${I.name} marked themselves free only at other times on this day` });
   const [a, b] = SHIFTS[I.shift];
   if (start < a * 60 || end > b * 60) out.push({ code: 'shift', severity: 'hard', message: `${I.name} works the ${I.shift} shift (${a}:00-${b}:00)` });
   const list = st.byI.get(I.id) ?? [];
@@ -183,7 +193,15 @@ export function scan(ctx: Ctx, st: State, L: Lrn, cb: (o: Option) => void, o: { 
     }
   }
 }
-const better = (a: Option | null, b: Option) => !a || b.t.soft > a.t.soft + 1e-9 || (Math.abs(b.t.soft - a.t.soft) <= 1e-9 && (b.start < a.start || (b.start === a.start && (b.I.id < a.I.id || (b.I.id === a.I.id && b.V.id < a.V.id)))));
+// ties go to the less used car first, so the whole fleet wears evenly, then to the earliest time, then to the lowest ids
+const better = (a: Option | null, b: Option) => {
+  if (!a) return true;
+  if (Math.abs(b.t.soft - a.t.soft) > 1e-9) return b.t.soft > a.t.soft;
+  const la = a.V.load ?? 0, lb = b.V.load ?? 0; if (lb !== la) return lb < la;
+  if (b.start !== a.start) return b.start < a.start;
+  if (b.I.id !== a.I.id) return b.I.id < a.I.id;
+  return b.V.id < a.V.id;
+};
 export function bestOption(ctx: Ctx, st: State, L: Lrn, ignore?: Item): Option | null {
   let best: Option | null = null;
   scan(ctx, st, L, o => { if (better(best, o)) best = o; }, { strictGender: true, ignore });
@@ -326,7 +344,15 @@ export function diagnose(ctx: Ctx, st: State, L: Lrn): { code: string; text: str
   if (!ctx.open) return { code: 'closed', text: 'School is closed on this day' };
   if (L.remaining <= 0) return { code: 'no_balance', text: 'No lessons left in the course (extra lessons are booked manually)' };
   if (!L.availDays.includes(ctx.dow)) return { code: 'learner_unavailable', text: 'Learner is not available on this weekday' };
-  const eI = eligibleInstructors(ctx, L); if (!eI.length) return { code: 'no_instructor', text: `No ${L.vtype}-qualified instructor on duty (leave, day off or qualification)` };
+  const eI = eligibleInstructors(ctx, L);
+  if (!eI.length) {
+    const P = L.primaryInstructor ? ctx.instr.get(L.primaryInstructor) : null;
+    if (P) {
+      const why = !P.active ? 'is no longer active' : P.onLeave ? 'is on leave' : !worksOn(ctx, P) ? 'does not work on this weekday (and has not marked this date as free)' : !P.quals.includes(L.vtype) ? `is not qualified for ${L.vtype} lessons` : P.cal && !P.calSlots ? 'has not marked this day as free on their calendar' : 'is not available';
+      return { code: 'instructor_unavailable', text: `${L.name} keeps the same instructor for the whole course, and ${P.name} ${why}. Pick another day, or change the instructor on the learner's profile.` };
+    }
+    return { code: 'no_instructor', text: `No ${L.vtype}-qualified instructor on duty (leave, day off or qualification)` };
+  }
   const eV = eligibleVehicles(ctx, L); if (!eV.length) return { code: 'no_vehicle', text: `No available ${L.needTrans ?? ''} ${L.vtype} (maintenance or transmission mismatch)`.replace('  ', ' ') };
   const overlapShift = eI.some(i => { const [a, b] = SHIFTS[i.shift]; return Math.max(a * 60, L.availFrom, ctx.openMin, ctx.notBefore) + L.minutes <= Math.min(b * 60, L.availTo, ctx.closeMin); });
   if (!overlapShift) return { code: 'window_shift', text: `Learner's window ${hm(L.availFrom)}-${hm(L.availTo)} does not overlap any eligible instructor's shift` };
@@ -338,8 +364,8 @@ export function diagnose(ctx: Ctx, st: State, L: Lrn): { code: string; text: str
     if (!v.length) { if (!eV.some(V => { const x: Violation[] = []; checkVehicle(ctx, st, L, V, s, x); return !x.length; })) tally.no_vehicle_free = (tally.no_vehicle_free ?? 0) + 1; continue; }
     const first = v.find(x => x.code.endsWith('_overlap')) ?? v.find(x => x.code.endsWith('_travel')) ?? v[0]; tally[first.code] = (tally[first.code] ?? 0) + 1;
   }
-  const label: Record<string, string> = { instructor_overlap: 'instructor already booked', instructor_travel: 'cannot reach the pickup in time (travel + buffer)', vehicle_travel: 'vehicle cannot reach the pickup in time', no_vehicle_free: 'no suitable vehicle free', break_rule: 'would break the instructor break rule', shift: 'outside instructor shift', learner_overlap: 'learner already has a lesson', availability: 'outside learner availability', window: 'outside operating hours', past: 'in the past' };
+  const label: Record<string, string> = { one_instructor: 'not the learner\'s own instructor', instructor_calendar: 'instructor not free at that time on their calendar', instructor_overlap: 'instructor already booked', instructor_travel: 'cannot reach the pickup in time (travel + buffer)', vehicle_travel: 'vehicle cannot reach the pickup in time', no_vehicle_free: 'no suitable vehicle free', break_rule: 'would break the instructor break rule', shift: 'outside instructor shift', learner_overlap: 'learner already has a lesson', availability: 'outside learner availability', window: 'outside operating hours', past: 'in the past' };
   const parts = Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${n} ${label[k] ?? k}`);
   const gender = L.prefGender ? `; a ${L.prefGender === 'F' ? 'woman' : 'man'} instructor was requested` : '';
-  return { code: 'capacity', text: `No capacity in ${hm(L.availFrom)}-${hm(L.availTo)}: of ${combos} instructor/time combinations, ${parts.join(', ') || 'none free'}${gender}` };
+  return { code: 'capacity', text: `No fit ${L.availSlots ? 'in the times the learner marked' : `in ${hm(L.availFrom)}-${hm(L.availTo)}`}: of ${combos} instructor/time combinations, ${parts.join(', ') || 'none free'}${gender}` };
 }

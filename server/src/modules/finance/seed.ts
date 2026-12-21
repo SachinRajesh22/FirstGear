@@ -13,7 +13,7 @@ export default async function seed(pool: pg.Pool) {
   const add = (category: string, name: string, amount: number, period: string, vehicle_id: number | null = null, instructor_id: number | null = null, on = monthStart, note: string | null = null) =>
     pool.query('INSERT INTO operating_costs(category,name,amount,period,vehicle_id,instructor_id,incurred_on,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [category, name, Math.round(amount), period, vehicle_id, instructor_id, on, note]);
   await add('fixed', 'rent', fc.rent, 'monthly', null, null, monthStart, 'Training ground + office, Pune');
-  await add('fixed', 'admin_salaries', fc.admin_salaries, 'monthly', null, null, monthStart, 'Front desk + accountant');
+  await add('fixed', 'admin_salaries', fc.admin_salaries, 'monthly', null, null, monthStart, 'Staff + accountant');
   await add('mixed', 'utilities', 8500, 'monthly', null, null, monthStart, 'Electricity, internet, water; partly usage-linked');
   // vehicle EMI and insurance: settings totals spread across vehicles (a car carries more than a scooter: 1.2 vs 0.8 weight)
   const w = (t: string) => (t === 'car' ? 1.2 : 0.8); const wsum = veh.reduce((a, v) => a + w(v.type), 0);

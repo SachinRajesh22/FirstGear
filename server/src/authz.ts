@@ -11,10 +11,15 @@ function loadSecret() {
 }
 export const SECRET = loadSecret();
 export type Req = express.Request & { user?: any };
-export const STAFF = ['owner', 'staff'];
+export const STAFF = ['admin', 'staff'];
+/** Tokens of people who signed out. They stop working at once, even though the token itself has not expired. */
+const revoked = new Map<string, number>();
+export const revokeToken = (t: string) => { if (!t) return; const now = Date.now(); for (const [k, e] of revoked) if (e < now) revoked.delete(k); revoked.set(t, now + 13 * 3600e3); };
+export const tokenOf = (req: express.Request) => (req.headers.authorization ?? '').replace('Bearer ', '') || (req.query.token as string) || '';
 export const auth = (...roles: string[]) => (req: Req, _res: any, next: any) => {
-  const t = (req.headers.authorization ?? '').replace('Bearer ', '') || (req.query.token as string);
-  try { req.user = jwt.verify(t, SECRET); } catch { throw new HttpError(401, 'Please sign in'); }
+  const t = tokenOf(req);
+  if (revoked.has(t)) throw new HttpError(401, 'Please sign in');
+  try { req.user = jwt.verify(t, SECRET); if (req.user.role === 'owner') req.user.role = 'admin'; } catch { throw new HttpError(401, 'Please sign in'); }
   if (roles.length && !roles.includes(req.user.role)) throw new HttpError(403, 'Not allowed for your role');
   next();
 };

@@ -29,10 +29,10 @@ export default function Team() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="mr-auto text-xl font-extrabold tracking-tight">Team</h1>
-        {user?.role === 'owner' && (
+        {user?.role === 'admin' && (
           <Btn size="sm" variant="outline" onClick={() => setAdding('staff')}>
             <UserPlus size={14} />
-            Add front-desk staff
+            Add staff
           </Btn>
         )}
         <Btn size="sm" onClick={() => setAdding('instructor')}>
@@ -53,13 +53,13 @@ export default function Team() {
         )}
       </Card>
 
-      <Card title="Owner and front desk">
+      <Card title="Admin and staff">
         <Table head={['Name', 'Email', 'Role']}>
           {data.staff.map((s: any) => (
             <tr key={s.id}>
               <td className="font-medium">{s.name}</td>
               <td className="text-xs">{s.email}</td>
-              <td className="capitalize">{s.role === 'staff' ? 'Front desk' : s.role}</td>
+              <td className="capitalize">{s.role === 'staff' ? 'Staff' : s.role}</td>
             </tr>
           ))}
         </Table>
@@ -108,7 +108,7 @@ function PersonModal({ kind, onClose, onDone }: { kind: 'instructor' | 'staff'; 
   };
 
   return (
-    <Modal title={isInstructor ? 'Add instructor' : 'Add front-desk staff'} onClose={onClose}>
+    <Modal title={isInstructor ? 'Add instructor' : 'Add staff'} onClose={onClose}>
       <form className="space-y-3" onSubmit={submit}>
         <ErrorMsg>{err}</ErrorMsg>
         <Input label="Full name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required minLength={2} autoFocus />

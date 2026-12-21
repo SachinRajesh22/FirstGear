@@ -44,8 +44,8 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
   await backfillUsage();
   const [instrs, leaves, vehs, enr, lrs, lessons, usage] = await Promise.all([
     q(`SELECT * FROM instructors`), q(`SELECT instructor_id FROM leave WHERE $1::date BETWEEN from_date AND to_date`, [date]),
-    q(`SELECT * FROM vehicles`),
-    q(`SELECT DISTINCT ON (l.id) l.id, l.name, l.pickup_address, l.lat::float AS lat, l.lng::float AS lng, l.availability, l.preferred_instructor_gender AS pg, l.preferred_transmission AS ptrans, l.prefers_instructor_id AS pinst,
+    q(`SELECT v.*, (SELECT count(*) FROM lessons l WHERE l.vehicle_id=v.id AND l.status IN ('scheduled','in_progress') AND l.start_ts > now())::int AS load FROM vehicles v`),
+    q(`SELECT DISTINCT ON (l.id) l.id, l.name, l.pickup_address, l.lat::float AS lat, l.lng::float AS lng, l.availability, l.preferred_instructor_gender AS pg, l.accepts_other_gender AS aog, l.preferred_transmission AS ptrans, l.prefers_instructor_id AS pinst,
         e.id AS enrollment_id, e.course_code, e.lessons_total, e.primary_instructor_id, e.created_at AS enr_created, c.vehicle_type, c.transmission AS ctrans,
         (SELECT count(*) FROM lessons x WHERE x.enrollment_id=e.id AND NOT x.is_extra AND NOT x.is_trial AND x.status = ANY($1))::int AS used,
         li.test_date::text AS test_date, li.ll_expires_on::text AS ll_expires, li.stage
@@ -56,8 +56,11 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
     q(`SELECT learner_id, vehicle_id FROM vehicle_usage_history ORDER BY used_at DESC`),
   ]);
   const onLeave = new Set(leaves.map((l: any) => l.instructor_id));
-  const instr = new Map<number, Instr>(instrs.map((i: any) => [i.id, { id: i.id, name: i.name, gender: i.gender, shift: i.shift, rate: Number(i.hourly_rate), quals: i.qualifications ?? ['car', 'scooter'], weeklyDays: i.weekly_days ?? [1, 2, 3, 4, 5, 6], onLeave: onLeave.has(i.id), active: i.active }]));
-  const veh = new Map<number, Veh>(vehs.map((v: any) => [v.id, { id: v.id, label: v.label, type: v.type, transmission: v.transmission, status: v.status }]));
+  const icalRows = await q(`SELECT instructor_id, day::text AS d, slots FROM instructor_availability WHERE day >= $1::date`, [ymdIST(new Date())]);
+  const icalAny = new Set<number>(icalRows.map((r: any) => r.instructor_id));
+  const icalDay = new Map<number, number[]>(icalRows.filter((r: any) => r.d === date).map((r: any) => [r.instructor_id, r.slots.map((s: string) => toMin(s))]));
+  const instr = new Map<number, Instr>(instrs.map((i: any) => [i.id, { id: i.id, name: i.name, gender: i.gender, shift: i.shift, rate: Number(i.hourly_rate), quals: i.qualifications ?? ['car', 'scooter'], weeklyDays: i.weekly_days ?? [1, 2, 3, 4, 5, 6], onLeave: onLeave.has(i.id), active: i.active, cal: icalAny.has(i.id), calSlots: icalDay.get(i.id) ?? null }]));
+  const veh = new Map<number, Veh>(vehs.map((v: any) => [v.id, { id: v.id, label: v.label, type: v.type, transmission: v.transmission, status: v.status, load: v.load ?? 0 }]));
   const locOf = new Map<number, { name: string; loc: { lat: number; lng: number } }>(lrs.map((l: any) => [l.id, { name: l.name, loc: l.lat != null ? { lat: l.lat, lng: l.lng } : { ...SCHOOL } }]));
   const byLearner = new Map<number, any[]>(); for (const l of lessons) { const a = byLearner.get(l.learner_id) ?? []; a.push(l); byLearner.set(l.learner_id, a); }
   const vUse = new Map<number, number[]>(); for (const u of usage) { const a = vUse.get(u.learner_id) ?? []; if (a.length < 6) a.push(u.vehicle_id); vUse.set(u.learner_id, a); }
@@ -85,7 +88,6 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
     const prio = computePriority({ date, testDate: e.stage === 'passed' ? null : e.test_date, llExpires: e.ll_expires, remaining, daysSinceBooking: Math.max(0, dayDiff(date, lastBookingDay)), daysSinceDone: Math.max(0, dayDiff(date, lastDoneDay)), reschedules: resched }, pw);
     const minutes = lessonMinutes(e.vehicle_type);   // scheduler.bookLesson uses 45/30 min, so the plan must match
     const hasToday = fixed.some(f => f.learnerId === e.id);
-    const near = mine.filter(x => LIVE.includes(x.status)).map(x => ymdIST(new Date(x.start_ts))).filter(d => d !== date && Math.abs(dayDiff(d, date)) < minGap);
     // RTO test rule: 5 lessons must fall in the 14 days before the test date
     const testOn: string | null = e.stage === 'passed' || e.stage === 'failed' ? null : e.test_date;
     const prepFrom = testOn ? addDays(testOn, -14) : null;
@@ -100,16 +102,17 @@ export async function loadContext(date: string, o: { now?: Date } = {}): Promise
     else if (hasCal.has(e.id) && !dayCal.has(e.id)) { due = false; dueReason = 'did not pick this day on their calendar'; }
     else if (!hasCal.has(e.id) && !availDays.includes(dow)) { due = false; dueReason = 'not available on this weekday'; }
     else if (rtoReserved) { due = false; dueReason = 'last 5 lessons are kept for the 14 days before the RTO test'; }
-    else if (near.length && !urgent) { due = false; dueReason = `had/has a lesson on ${near[0]} (cadence: one every ${minGap} days)`; }
     else if (resched > 0) dueReason = 'lesson was displaced by the school';
     else if (prepUrgent) dueReason = `RTO test on ${testOn}: ${prepBooked} of 5 pre-test lessons booked`;
     else if (urgent) dueReason = 'urgent (test or licence deadline)';
     const usualList = done.slice(0, 5).map(x => istMinutes(new Date(x.start_ts)));
     lrn.set(e.id, {
       id: e.id, name: e.name, enrollmentId: e.enrollment_id, courseCode: e.course_code, vtype: e.vehicle_type, minutes, remaining,
-      loc: locOf.get(e.id)!.loc, pickup: e.pickup_address, availDays, availFrom: toMin(av.from ?? '06:00'), availTo: toMin(av.to ?? '20:00'),
+      loc: locOf.get(e.id)!.loc, pickup: e.pickup_address,
+      // a day the learner picked on their calendar overrides the weekday and time window on their profile
+      availDays: dayCal.has(e.id) ? [0, 1, 2, 3, 4, 5, 6] : availDays, availFrom: dayCal.has(e.id) ? toMin('06:00') : toMin(av.from ?? '06:00'), availTo: dayCal.has(e.id) ? toMin('20:00') : toMin(av.to ?? '20:00'),
       availSlots: dayCal.has(e.id) ? dayCal.get(e.id)!.map(toMin) : null,
-      prefGender: e.pg ?? null, needTrans: e.ctrans ?? e.ptrans ?? null, prefInstructor: e.pinst ?? null, primaryInstructor: e.primary_instructor_id ?? null,
+      prefGender: e.aog ? null : (e.pg ?? null), needTrans: e.ctrans ?? e.ptrans ?? null, prefInstructor: e.pinst ?? null, primaryInstructor: e.primary_instructor_id ?? null,
       histInstr: done.slice(0, 4).map(x => x.instructor_id), histVeh: vUse.get(e.id) ?? [], done: done.length,
       usualMin: usualList.length ? Math.round(usualList.reduce((a, b) => a + b, 0) / usualList.length) : null, prio, due, dueReason,
     });

@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { AddLearnerModal } from './AccountForms';
+import { Btn } from '../ui';
 import { Link } from 'react-router-dom';
 import { CalendarCheck, Search } from 'lucide-react';
 import { api, dIST } from '../api';
@@ -9,7 +11,8 @@ import { Avatar } from '../fx';
 /** Learner cards. The RTO test date shows on the card once it is booked. */
 export default function Learners() {
   const [s, setS] = useState('');
-  const { data } = useLoad(() => api('/learners?search=' + encodeURIComponent(s)), [s]);
+  const { data, reload } = useLoad(() => api('/learners?search=' + encodeURIComponent(s)), [s]);
+  const [adding, setAdding] = useState(false);
 
   return (
     <div className="space-y-4">
@@ -18,6 +21,8 @@ export default function Learners() {
         <div className="w-64">
           <Input placeholder="Search name or phone" value={s} onChange={e => setS(e.target.value)} />
         </div>
+        <Btn size="sm" onClick={() => setAdding(true)}>Add learner</Btn>
+        {adding && <AddLearnerModal onClose={() => setAdding(false)} onDone={reload} />}
       </div>
 
       {!data ? (

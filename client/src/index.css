@@ -116,3 +116,24 @@ html.dark .skeleton::after { background: linear-gradient(90deg, transparent, rgb
 
 @keyframes shrinkx { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 @keyframes drawer { from { transform: translateX(-100%); } to { transform: none; } }
+
+/* ---------- landing hero scene ---------- */
+.fg-scene { --sky-a:#f7faff; --sky-b:#dbe8ff; --sky-c:#bcd4ff; --road:#2f6df6; --road-edge:#1a45c2; --road-line:#d6e4ff; --tile:#d3e2ff; --tile-side:#9fbdf5; --grass:#b4e2c8; --tree-a:#4b8dff; --tree-b:#1d4fe0; --trunk:#1e3a8a; --ring:#8db6ff; --ring2:#2f6df6; --cloud:#ffffff; }
+html.dark .fg-scene { --sky-a:#0b1230; --sky-b:#10204f; --sky-c:#17306e; --road:#2457d6; --road-edge:#122a78; --road-line:#7fa2f0; --tile:#1b2f6b; --tile-side:#122353; --grass:#1f5a58; --tree-a:#3b7bff; --tree-b:#1a46c8; --trunk:#0f1f55; --ring:#27428f; --ring2:#1d3a96; --cloud:#2a3d80; }
+.fg-sky-a { stop-color: var(--sky-a); } .fg-sky-b { stop-color: var(--sky-b); } .fg-sky-c { stop-color: var(--sky-c); }
+.fg-road { fill: var(--road); } .fg-road-edge { fill: var(--road-edge); } .fg-road-line { stroke: var(--road-line); opacity: .8; } .fg-road-dash { stroke: var(--road-line); opacity: .95; }
+.fg-tile { fill: var(--tile); } .fg-tile-side { fill: var(--tile-side); } .fg-grass { fill: var(--grass); } .fg-trunk { fill: var(--trunk); }
+.fg-tree { fill: var(--tree-b); stroke: var(--tree-a); stroke-width: 6; paint-order: stroke; } .fg-ring { stroke: var(--ring); opacity: .45; } .fg-ring2 { stroke: var(--ring2); opacity: .75; } .fg-cloud-fill { fill: var(--cloud); opacity: .9; }
+.fg-car { animation: fg-drive var(--dur, 18s) linear var(--delay, 0s) infinite; will-change: transform; }
+@keyframes fg-drive { from { transform: translateX(var(--from)); } to { transform: translateX(var(--to)); } }
+.fg-bob { animation: fg-bob .45s ease-in-out infinite alternate; }
+@keyframes fg-bob { from { transform: translateY(0); } to { transform: translateY(-1.8px); } }
+.fg-spin { transform-box: fill-box; transform-origin: center; animation: fg-spin .55s linear infinite; }
+@keyframes fg-spin { to { transform: rotate(360deg); } }
+.fg-sway { transform-box: fill-box; transform-origin: 50% 100%; animation: fg-sway 5s ease-in-out infinite alternate; }
+@keyframes fg-sway { from { transform: rotate(-1.6deg); } to { transform: rotate(1.6deg); } }
+.fg-cloud { animation: fg-cloud var(--dur, 70s) linear var(--delay, 0s) infinite; }
+@keyframes fg-cloud { from { transform: translateX(-220px); } to { transform: translateX(1700px); } }
+.fg-lines { animation: fg-lines .35s linear infinite; }
+@keyframes fg-lines { from { transform: translateX(0); opacity: .9; } to { transform: translateX(-16px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .fg-car, .fg-bob, .fg-spin, .fg-sway, .fg-cloud, .fg-lines { animation: none; } }

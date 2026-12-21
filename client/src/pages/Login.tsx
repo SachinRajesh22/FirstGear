@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Lock, Mail, CheckCircle2, User, School } from 'lucide-react';
+import { ArrowLeft, Lock, Mail, CheckCircle2, User, School, ShieldCheck, Users, Car, GraduationCap, Eye, EyeOff } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { Btn, Input, ErrorMsg } from '../ui';
@@ -14,6 +14,14 @@ const FEATURES = [
   'Instant payments, GST invoices and RTO tracking',
 ];
 
+type RoleKey = 'admin' | 'staff' | 'instructor' | 'learner';
+const ROLES: { key: RoleKey; label: string; icon: any; tone: string }[] = [
+  { key: 'admin', label: 'Admin', icon: ShieldCheck, tone: 'from-indigo-500 to-violet-500' },
+  { key: 'staff', label: 'Staff', icon: Users, tone: 'from-sky-500 to-indigo-500' },
+  { key: 'instructor', label: 'Instructor', icon: Car, tone: 'from-teal-500 to-emerald-500' },
+  { key: 'learner', label: 'Learner', icon: GraduationCap, tone: 'from-amber-500 to-orange-500' },
+];
+
 export default function Login() {
   const { login } = useAuth();
   const nav = useNavigate();
@@ -21,8 +29,20 @@ export default function Login() {
   const [f, setF] = useState({ school_name: '', name: '', email: '', password: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [role, setRole] = useState<RoleKey>(() => {
+    const r = localStorage.getItem('fg_last_role') as RoleKey | null;
+    return r && ROLES.some(x => x.key === r) ? r : 'admin';
+  });
+  const [show, setShow] = useState(false);
+  const cur = ROLES.find(r => r.key === role)!;
+  const pick = (k: RoleKey) => { setRole(k); setErr(''); localStorage.setItem('fg_last_role', k); };
+  const onKeys = (e: React.KeyboardEvent) => {
+    const i = ROLES.findIndex(r => r.key === role);
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); pick(ROLES[(i + 1) % ROLES.length].key); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); pick(ROLES[(i + ROLES.length - 1) % ROLES.length].key); }
+  };
 
-  // A brand-new system has no users: the first visitor creates the owner account.
+  // A brand-new system has no users: the first visitor creates the admin account.
   useEffect(() => {
     api('/setup/status')
       .then(r => setNeedsSetup(r.needsSetup))
@@ -38,7 +58,7 @@ export default function Login() {
     try {
       const r = needsSetup
         ? await api('/setup', { method: 'POST', body: f })
-        : await api('/auth/login', { method: 'POST', body: { email: f.email, password: f.password } });
+        : await api('/auth/login', { method: 'POST', body: { email: f.email, password: f.password, role } });
       login(r.token, r.user);
       nav(home(r.user.role));
     } catch (x: any) {
@@ -100,9 +120,38 @@ export default function Login() {
           <div>
             <h2 className="text-2xl font-extrabold tracking-tight">{needsSetup ? 'Set up your school' : 'Welcome back'}</h2>
             <div className="text-sm text-zinc-500">
-              {needsSetup ? 'Create the owner account. You can add staff and instructors afterwards.' : 'Sign in to continue'}
+              {needsSetup ? 'Create the admin account. You can add staff and instructors afterwards.' : 'Choose how you want to sign in'}
             </div>
           </div>
+
+          {needsSetup === false && (
+            <div role="radiogroup" aria-label="Sign in as" onKeyDown={onKeys} className="grid grid-cols-2 gap-2">
+              {ROLES.map(r => {
+                const on = r.key === role; const Icon = r.icon;
+                return (
+                  <button
+                    key={r.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    tabIndex={on ? 0 : -1}
+                    onClick={() => pick(r.key)}
+                    className={`group relative flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition duration-200 active:scale-95 ${on ? 'border-brand-600 bg-brand-50 shadow-sm ring-1 ring-brand-600' : 'border-zinc-200 bg-white hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-sm'}`}
+                  >
+                    <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-gradient-to-br text-white shadow transition-transform duration-200 ${r.tone} ${on ? 'scale-110 -rotate-3' : 'opacity-80 group-hover:scale-105'}`}>
+                      <Icon size={17} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold leading-tight">{r.label}</span>
+                    </span>
+                    {on && <CheckCircle2 size={15} className="absolute right-2 top-2 text-brand-600" style={{ animation: 'pop .25s both' }} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+
 
           <ErrorMsg>{err}</ErrorMsg>
 
@@ -124,19 +173,26 @@ export default function Login() {
               <FieldIcon icon={<Lock size={15} />}>
                 <Input
                   label={needsSetup ? 'Password (at least 8 characters)' : 'Password'}
-                  type="password"
-                  className="!pl-9"
+                  type={show && !needsSetup ? 'text' : 'password'}
+                  className="!pl-9 !pr-10"
                   value={f.password}
                   onChange={set('password')}
                   required
                   minLength={needsSetup ? 8 : 1}
                 />
+                {!needsSetup && (
+                  <button type="button" onClick={() => setShow(s => !s)} aria-label={show ? 'Hide password' : 'Show password'} className="absolute bottom-[9px] right-3 text-zinc-400 transition hover:text-zinc-700">
+                    {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                )}
               </FieldIcon>
               <Btn size="lg" className="w-full" disabled={busy}>
-                {busy ? 'Please wait...' : needsSetup ? 'Create owner account' : 'Sign in'}
+                {busy ? 'Please wait...' : needsSetup ? 'Create admin account' : `Sign in as ${cur.label}`}
               </Btn>
             </form>
           )}
+
+
         </div>
       </div>
     </div>

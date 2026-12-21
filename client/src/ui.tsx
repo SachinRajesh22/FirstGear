@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes, type InputHTMLAttributes } from 'react';
 import { AlertTriangle, Inbox, X } from 'lucide-react';
 import { AnimatedValue } from './fx';
@@ -58,10 +59,11 @@ export const Spinner = () => <div className="space-y-4 p-1" role="status" aria-l
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', f); const prev = document.body.style.overflow; document.body.style.overflow = 'hidden'; ref.current?.focus(); return () => { removeEventListener('keydown', f); document.body.style.overflow = prev; }; }, []);
-  return <div className="no-print fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/55 p-0 backdrop-blur-sm sm:items-center sm:p-3" style={{ animation: 'fade .2s both' }} onMouseDown={e => e.target === e.currentTarget && onClose()}>
-    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className={cx('max-h-[92vh] w-full overflow-auto rounded-t-2xl border border-zinc-200 bg-white shadow-[var(--shadow-lg)] outline-none sm:rounded-2xl', wide ? 'max-w-3xl' : 'max-w-md')} style={{ animation: 'modal-in .28s cubic-bezier(.2,.8,.2,1) both' }}>
+  return createPortal(<div className="no-print fixed inset-0 z-50 overflow-y-auto bg-zinc-950/55 backdrop-blur-sm" style={{ animation: 'fade .2s both' }} onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div className="flex min-h-full items-start justify-center p-3 sm:items-center sm:p-4" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className={cx('my-auto w-full rounded-t-2xl border border-zinc-200 bg-white shadow-[var(--shadow-lg)] outline-none sm:rounded-2xl', wide ? 'max-w-3xl' : 'max-w-md')} style={{ animation: 'modal-in .28s cubic-bezier(.2,.8,.2,1) both' }}>
       <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-100 bg-white/90 px-5 py-3 backdrop-blur"><h3 className="font-bold tracking-tight">{title}</h3><button onClick={onClose} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-900 active:scale-90"><X size={16} /></button></div>
-      <div className="p-5">{children}</div></div></div>;
+      <div className="p-5">{children}</div></div></div></div>, document.body);
 }
 export const Table = ({ head, children }: { head: ReactNode[]; children: ReactNode }) => (
   <div className="-mx-1 overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-zinc-200 text-[11px] uppercase tracking-[0.07em] text-zinc-500">{head.map((h, i) => <th key={i} className="whitespace-nowrap px-2.5 py-2 font-bold">{h}</th>)}</tr></thead><tbody className="[&>tr]:border-b [&>tr]:border-zinc-100 [&>tr]:transition-colors [&>tr:hover]:bg-brand-50/60 [&>tr:last-child]:border-0 [&_td]:px-2.5 [&_td]:py-2.5">{children}</tbody></table></div>
@@ -73,7 +75,7 @@ export function Segmented<T extends string>({ options, value, onChange, size = '
     <span aria-hidden className="absolute bottom-1 top-1 rounded-lg bg-white shadow-[var(--shadow-md)] transition-all duration-300 ease-[cubic-bezier(.3,1.3,.5,1)]" style={{ width: `calc((100% - 8px) / ${options.length})`, left: `calc(4px + ${i} * (100% - 8px) / ${options.length})` }} />
     {options.map(([k, l]) => <button key={k} role="tab" aria-selected={k === value} onClick={() => onChange(k)} className={cx('relative z-10 whitespace-nowrap rounded-lg font-semibold transition-colors', size === 'sm' ? 'px-3 py-1 text-xs' : 'px-4 py-1.5 text-sm', k === value ? 'text-brand-700' : onDark ? 'text-white/80 hover:text-white' : 'text-zinc-500 hover:text-zinc-800')}>{l}</button>)}</div>;
 }
-export const Kbd = ({ children }: { children: ReactNode }) => <kbd className="rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-zinc-500 shadow-[0_1px_0_var(--line)]">{children}</kbd>;
+export const Kbd = ({ children }: { children: ReactNode }) => <kbd className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-sans text-[11px] font-semibold text-zinc-500 shadow-[0_1px_0_var(--line)]">{children}</kbd>;
 export const PageHeader = ({ title, sub, children }: { title: ReactNode; sub?: ReactNode; children?: ReactNode }) => <div className="flex flex-wrap items-end gap-3"><div className="mr-auto"><h1 className="text-xl font-extrabold tracking-tight">{title}</h1>{sub && <div className="mt-0.5 text-sm text-zinc-500">{sub}</div>}</div>{children}</div>;
 export const statusTone = (s: string): keyof typeof tone => ({ completed: 'green', scheduled: 'blue', in_progress: 'amber', cancelled: 'gray', late_cancelled: 'red', no_show: 'red', needs_reschedule: 'red', paid: 'green', part_paid: 'amber', issued: 'red', available: 'green', in_service: 'amber', broken_down: 'red', new: 'blue', contacted: 'amber', converted: 'green', lost: 'gray', trial_booked: 'violet' } as any)[s] ?? 'gray';
 

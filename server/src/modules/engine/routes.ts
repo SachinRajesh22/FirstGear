@@ -114,7 +114,7 @@ export async function approveVersion(id: number, o: { allOrNothing?: boolean; ac
     const booked: any[] = [], conflicts: any[] = [], skipped: any[] = [];
     for (const p of pls) {
       const { rows: [ln] } = await c.query('SELECT name FROM learners WHERE id=$1', [p.learner_id]);
-      if (p.consent_needed && !p.consent_confirmed) { skipped.push({ proposed_lesson_id: p.id, learner: ln.name, reason: 'Learner has not consented to a different-gender instructor' }); continue; }
+      if (p.consent_needed && !p.consent_confirmed) { skipped.push({ proposed_lesson_id: p.id, learner_id: p.learner_id, consent: true, learner: ln.name, reason: 'Learner has not consented to a different-gender instructor' }); continue; }
       await c.query('SAVEPOINT eng_item');
       try {
         const { rows: dup } = await c.query(`SELECT id FROM lessons WHERE learner_id=$1 AND status IN ${BUSY_SQL} AND tstzrange(start_ts,end_ts) && $2::tstzrange LIMIT 1`, [p.learner_id, `[${new Date(p.start_ts).toISOString()},${new Date(p.end_ts).toISOString()})`]);

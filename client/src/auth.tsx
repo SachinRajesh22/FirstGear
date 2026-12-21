@@ -1,11 +1,15 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-export type User = { id: number; role: 'owner' | 'staff' | 'instructor' | 'learner' | 'parent'; name: string; learnerId: number | null; instructorId: number | null };
+export type User = { id: number; role: 'admin' | 'staff' | 'instructor' | 'learner' | 'parent'; name: string; learnerId: number | null; instructorId: number | null; mustChange?: boolean };
 const Ctx = createContext<{ user: User | null; login: (t: string, u: User) => void; logout: () => void }>(null as any);
 export const useAuth = () => useContext(Ctx);
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(() => { try { return JSON.parse(localStorage.getItem('fg_user') ?? 'null'); } catch { return null; } });
+  const [user, setUser] = useState<User | null>(() => { try { const u = JSON.parse(localStorage.getItem('fg_user') ?? 'null'); if (u && u.role === 'owner') u.role = 'admin'; return u; } catch { return null; } });
   const login = (t: string, u: User) => { localStorage.setItem('fg_token', t); localStorage.setItem('fg_user', JSON.stringify(u)); setUser(u); };
-  const logout = () => { localStorage.removeItem('fg_token'); localStorage.removeItem('fg_user'); setUser(null); };
+  const logout = () => { const t = localStorage.getItem('fg_token'); if (t) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + t }, keepalive: true }).catch(() => {}); localStorage.removeItem('fg_token'); localStorage.removeItem('fg_user'); setUser(null); };
+  // signing out (or in as someone else) in one tab applies to every open tab
+  useEffect(() => { const on = (e: StorageEvent) => { if (e.key === 'fg_token' || e.key === 'fg_user' || e.key === null) { try { setUser(JSON.parse(localStorage.getItem('fg_user') ?? 'null')); } catch { setUser(null); } } }; window.addEventListener('storage', on); return () => window.removeEventListener('storage', on); }, []);
+  // a saved sign-in is checked with the server when the app opens; if it is no longer valid the user is signed out
+  useEffect(() => { const t = localStorage.getItem('fg_token'); if (!t) { if (localStorage.getItem('fg_user')) { localStorage.removeItem('fg_user'); setUser(null); } return; } fetch('/api/me', { headers: { Authorization: 'Bearer ' + t } }).then(r => { if (r.status === 401) { localStorage.removeItem('fg_token'); localStorage.removeItem('fg_user'); setUser(null); } }).catch(() => {}); }, []);
   return <Ctx.Provider value={{ user, login, logout }}>{children}</Ctx.Provider>;
 }
 /** Subscribes to server-sent events; calls fn on any event. */

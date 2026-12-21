@@ -1,7 +1,7 @@
 export {};
 const B = 'http://localhost:4000/api';
 const j = async (p: string, o: any = {}, t?: string) => { const r = await fetch(B + p, { ...o, headers: { 'Content-Type': 'application/json', ...(t ? { Authorization: 'Bearer ' + t } : {}) }, body: o.body ? JSON.stringify(o.body) : undefined }); return { s: r.status, d: await r.json() as any }; };
-const { d: { token } } = await j('/auth/login', { method: 'POST', body: { email: 'owner@firstgear.in', password: 'demo1234' } });
+const { d: { token } } = await j('/auth/login', { method: 'POST', body: { email: 'admin@firstgear.in', password: 'demo1234' } });
 const mon = '2026-12-21';
 const lessons = (await j('/lessons?date=' + mon, {}, token)).d; console.log('monday lessons', lessons.length);
 const car = lessons.find((l: any) => l.vehicle_type === 'car'); console.log('breaking', car.vehicle_label, car.vehicle_id);

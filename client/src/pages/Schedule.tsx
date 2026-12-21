@@ -16,7 +16,7 @@ export default function Schedule() {
       <div className="flex items-center gap-1"><Btn variant="outline" size="sm" aria-label="Previous day" onClick={() => setDate(addDays(date, -1))}><ChevronLeft size={15} /></Btn><input type="date" value={date} onChange={e => setDate(e.target.value)} aria-label="Date" className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm" /><Btn variant="outline" size="sm" aria-label="Next day" onClick={() => setDate(addDays(date, 1))}><ChevronRight size={15} /></Btn>
       <Btn variant="soft" size="sm" onClick={() => setDate(ymd())}><CalendarDays size={13} />Today</Btn></div>
       <Segmented size="sm" value={mode} onChange={setMode} options={[['instructors', 'Instructors'], ['vehicles', 'Vehicles']] as const} />
-      <Btn size="sm" onClick={() => setAdding(true)}><Plus size={14} />New booking</Btn></div>
+      </div>
     <Card className="overflow-x-auto !p-0"><div style={{ minWidth: 1000 }} className="relative">
       <div className="flex border-b border-zinc-200 bg-zinc-50 text-[11px] font-semibold text-zinc-500"><div className="w-44 shrink-0 px-3 py-2">{mode === 'instructors' ? 'Instructor' : 'Vehicle'}</div><div className="relative h-8 flex-1">{Array.from({ length: H1 - H0 + 1 }, (_, i) => <span key={i} className="absolute top-2 -translate-x-1/2" style={{ left: `${(i * 60 / W) * 100}%` }}>{String(H0 + i).padStart(2, '0')}:00</span>)}</div></div>
       {rows.map((r: any) => <div key={r.id} className={cx('group/row flex border-b border-zinc-100 transition-colors hover:bg-brand-50/40', r.off && 'bg-red-50/70')}>
@@ -31,8 +31,7 @@ export default function Schedule() {
     {tip && <div className="pointer-events-none fixed z-[90] w-56 rounded-xl bg-zinc-950 p-3 text-xs text-white shadow-2xl" style={{ left: Math.min(tip.x + 14, innerWidth - 240), top: Math.max(8, tip.y - 100) }}><div className="font-bold">{tip.l.learner_name}</div><div className="mt-0.5 text-white/70">{tIST(tip.l.start_ts)} to {tIST(tip.l.end_ts)}</div><div className="mt-1.5 flex flex-wrap gap-1"><span className="rounded-full bg-white/15 px-2 py-0.5 capitalize">{tip.l.status.replace('_', ' ')}</span>{tip.l.is_extra && <span className="rounded-full bg-amber-500/80 px-2 py-0.5">extra</span>}</div><div className="mt-1.5 text-[10px] text-white/50">Click to open</div></div>}
     <div className="flex flex-wrap gap-3 text-xs font-medium text-zinc-600">{[['from-indigo-500 to-violet-600', 'Scheduled'], ['from-amber-400 to-orange-500', 'In progress'], ['from-emerald-500 to-teal-500', 'Done'], ['from-red-500 to-rose-600', 'Needs rescheduling'], ['from-zinc-400 to-zinc-500', 'Cancelled']].map(([c, l]) => <span key={l} className="flex items-center gap-1.5"><i className={cx('inline-block h-3 w-3 rounded bg-gradient-to-br', c)} />{l}</span>)}<span className="flex items-center gap-1.5"><i className="inline-block h-3 w-px bg-red-500" />Now</span></div>
     {sel && <LessonModal l={sel} onClose={() => setSel(null)} onDone={() => { setSel(null); reload(); }} />}
-    {adding && <BookModal date={date} onClose={() => setAdding(false)} onDone={m => { setAdding(false); toast.success(m, 'Booked'); reload(); }} />}
-  </div>;
+      </div>;
 }
 function LessonModal({ l, onClose, onDone }: { l: any; onClose: () => void; onDone: () => void }) {
   const [err, setErr] = useState(''); const [msg, setMsg] = useState(''); const [moving, setMoving] = useState(false); const [newT, setNewT] = useState('');

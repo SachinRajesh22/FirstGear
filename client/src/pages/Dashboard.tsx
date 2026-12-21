@@ -1,7 +1,7 @@
-import OwnerOverview from './OwnerOverview';
-import { useState } from 'react'; import { Link } from 'react-router-dom'; import { AlertOctagon, AlertTriangle, CalendarPlus, CheckCircle2, Copy, IndianRupee, Printer, Receipt, Trophy, UserPlus, Users, Wallet, Sparkles, TrendingUp, Clock } from 'lucide-react';
+import AdminOverview from './AdminOverview';
+import { useState } from 'react'; import { Link } from 'react-router-dom'; import { AlertOctagon, AlertTriangle, CheckCircle2, Copy, IndianRupee, Receipt, Trophy, UserPlus, Users, Wallet, Sparkles, TrendingUp, Clock } from 'lucide-react';
 import { api, fmtINR, dIST } from '../api'; import { useLoad, useLive, useAuth } from '../auth'; import { Btn, Card, Stat, Table, Badge, Progress, Spinner, ErrorMsg, Segmented, cx } from '../ui'; import { AreaChart } from '../charts'; import { greeting, firstName, ProgressRing } from '../fx'; import { useToast } from '../toast';
-const quick = [['/app/schedule', 'New booking', CalendarPlus, 'from-indigo-500 to-violet-500'], ['/app/enquiries', 'Log enquiry', UserPlus, 'from-teal-500 to-emerald-500'], ['/app/billing', 'Record payment', IndianRupee, 'from-amber-500 to-orange-500'], ['/app/planner', 'Smart planner', Sparkles, 'from-fuchsia-500 to-pink-500'], ['/app/learners', 'Learners', Users, 'from-sky-500 to-indigo-500']] as const;
+const quick = [['/app/enquiries', 'Log enquiry', UserPlus, 'from-teal-500 to-emerald-500'], ['/app/billing', 'Record payment', IndianRupee, 'from-amber-500 to-orange-500'], ['/app/planner', 'Smart planner', Sparkles, 'from-fuchsia-500 to-pink-500'], ['/app/learners', 'Learners', Users, 'from-sky-500 to-indigo-500']] as const;
 export default function Dashboard() {
   const { user } = useAuth(); const toast = useToast();
   const [period, setPeriod] = useState<'today' | 'week' | 'month'>('month');
@@ -25,14 +25,14 @@ export default function Dashboard() {
           <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight md:text-3xl">{greeting()}, {firstName(user?.name)} <span className="inline-block origin-[70%_70%]" style={{ animation: 'wiggle 1.6s .6s 2' }}>👋</span></h1>
           <p className="mt-1 text-sm text-white/75">{d.lessons.n} lessons taught this {period === 'today' ? 'day' : period}, {fmtINR(d.owed.owed)} still to collect{d.today.needs_reschedule > 0 ? `, ${d.today.needs_reschedule} need rescheduling today` : ''}.</p></div>
         <div className="no-print flex flex-wrap gap-2"><Segmented size="sm" onDark className="!bg-white/15" value={period} onChange={setPeriod} options={[['today', 'Today'], ['week', 'This week'], ['month', 'This month']] as const} />
-          <Btn size="sm" variant="outline" className="!border-white/30 !bg-white/10 !text-white hover:!bg-white/20" onClick={share}><Copy size={13} />Share</Btn><Btn size="sm" variant="outline" className="!border-white/30 !bg-white/10 !text-white hover:!bg-white/20" onClick={() => print()}><Printer size={13} />Print</Btn></div></div>
+          <Btn size="sm" variant="outline" className="!border-white/30 !bg-white/10 !text-white hover:!bg-white/20" onClick={share}><Copy size={13} />Share</Btn></div></div>
       <div className="no-print relative mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">{quick.map(([to, l, Icon, g]) => <Link key={to} to={to} className="group flex items-center gap-2.5 rounded-xl border border-white/15 bg-white/10 px-3 py-2.5 text-sm font-semibold backdrop-blur transition duration-200 hover:-translate-y-0.5 hover:bg-white/20 active:scale-95"><span className={cx('grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br shadow transition-transform group-hover:rotate-6 group-hover:scale-110', g)}><Icon size={16} /></span>{l}</Link>)}</div>
     </div>
     <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
       <Stat accent="indigo" icon={<Wallet size={15} />} label="Collected" value={fmtINR(d.income.total)} sub={`${d.income.n} payments`} /><Stat accent="rose" icon={<Receipt size={15} />} label="Still owed" value={fmtINR(d.owed.owed)} sub={`${d.owed.n} open invoices`} />
       <Stat accent="teal" icon={<Clock size={15} />} label="Lessons taught" value={d.lessons.n} sub={`${d.lessons.hours.toFixed(0)} hours`} /><Stat accent="amber" icon={<TrendingUp size={15} />} label="Enquiry to learner" value={conv + '%'} sub={`${d.funnel.converted} of ${d.funnel.enquiries}`} />
       <Stat accent="violet" icon={<Trophy size={15} />} label="First-try pass" value={ft + '%'} sub={`${d.firstTry.first_try} of ${d.firstTry.tested} tested`} /></div>
-    <OwnerOverview />
+    <AdminOverview />
     <div className="grid gap-4 lg:grid-cols-3">
       <Card title="Collections per day" icon={<TrendingUp size={14} />} className="lg:col-span-2" action={<span className="text-xs text-zinc-500">Hover the chart for daily totals</span>}>
         <AreaChart data={d.trend.map((t: any) => ({ label: dIST(t.day), value: t.income }))} format={fmtINR} height={210} />
